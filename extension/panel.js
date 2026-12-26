@@ -146,7 +146,9 @@ async function reuseTab() {
   let t = null;
   try { t = map[item.id] ? await chrome.tabs.get(map[item.id]) : null; } catch (e) { t = null; }
   if (!same(t)) {
-    const found = (await chrome.tabs.query({ url: origins() })).filter(same);
+    // 別筆開的分頁不能拿來用：好幾個網站在同一台主機上時，會登出到別的網站
+    const others = Object.keys(map).filter(function (id) { return id !== item.id; }).map(function (id) { return map[id]; });
+    const found = (await chrome.tabs.query({ url: origins() })).filter(function (x) { return same(x) && others.indexOf(x.id) < 0; });
     t = found.length === 1 ? found[0] : null;         // 開了好幾個時不猜是哪一個
   }
   if (!t) return false;
