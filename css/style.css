@@ -2915,3 +2915,7 @@ textarea,
 .dv-cover-box h2 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
 /* 預設的藍色連結在深色主題看不清楚 */
 .help-list a { color: inherit; text-decoration: underline; }
+
+/* 連到另一個設定檔（261226e） */
+#syncPanel .sy-row2 { margin-top: 6px; }
+.lk-copy { margin: 0 0 14px; }
