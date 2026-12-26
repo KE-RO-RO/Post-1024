@@ -122,7 +122,7 @@
     var r = runs[m.r];
     if (!r) return;
     if (m.end) {
-      r.end();
+      r.end(m.end);
       if (m.end === 'none') Clip.toast('另一個設定檔找不到登入助手，請看接收頁的說明', true);
       return;
     }
@@ -132,16 +132,18 @@
   /** 長得跟擴充功能的 port 一樣，autologin.js 不用分兩套 */
   function open() {
     var id = ++seq, gone = [];
-    var r = runs[id] = { msg: [], end: function () {
+    var r = runs[id] = { msg: [], end: function (why) {
       if (!runs[id]) return;
       delete runs[id];
-      gone.forEach(function (f) { f(); });
+      gone.forEach(function (f) { f(why); });
     } };
     post(chan, { r: id, open: 1 });
     return {
       onMessage: { addListener: function (f) { r.msg.push(f); } },
       onDisconnect: { addListener: function (f) { gone.push(f); } },
-      postMessage: function (m) { if (runs[id] && chan) post(chan, { r: id, m: m }); }
+      postMessage: function (m) { if (runs[id] && chan) post(chan, { r: id, m: m }); },
+      // 跟擴充功能的 port 一樣：自己掛斷時，自己這邊不會收到 onDisconnect
+      disconnect: function () { if (runs[id]) { delete runs[id]; post(chan, { r: id, close: 1 }); } }
     };
   }
 
@@ -285,9 +287,16 @@
         var m = read(e);
         if (m.bye) { gone(); return; }
         if (m.open) { begin(m.r); return; }
+        if (m.close && ports[m.r]) {
+          ports[m.r].disconnect();
+          delete ports[m.r];
+          if (last) say(last + '，便籤那一邊按了停止', 'warn');
+          return;
+        }
         if (!m.m || !ports[m.r]) return;
         if (m.m.type === 'start' && m.m.item) {
-          last = ({ login: '登入', logout: '登出', setup: '設定位置' }[m.m.mode] || '') + '：' + String(m.m.item.name || '未命名').slice(0, 80);
+          last = ({ login: '登入', logout: '登出', setup: '設定位置' }[m.m.mode] || '') + '：' + String(m.m.item.name || '未命名').slice(0, 80) +
+            (m.m.item.of > 1 ? '（' + Number(m.m.item.no) + '／' + Number(m.m.item.of) + '）' : '');
           say(last + '，請看登入助手的視窗', 'ok');
         }
         ports[m.r].postMessage(m.m);

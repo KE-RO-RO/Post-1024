@@ -1833,9 +1833,11 @@
       countEl.textContent = '開啟已勾選（' + n + '）';
       countEl.disabled = n === 0;
       if (copyLinkEl) copyLinkEl.disabled = n === 0;
+      autoBtns.forEach(function (f) { f(); });
     }
 
     var copyLinkEl = null;
+    var autoBtns = [];      // 一鍵登入／登出：勾選變了要更新數字
 
     // 有網址的時候才有這一排：全是帳密或備忘的卡片放一排按鈕只是佔位置
     if (withUrl.length) {
@@ -1890,7 +1892,25 @@
       bar.appendChild(copyLinkEl);
       bar.appendChild(countEl);
       body.appendChild(bar);
-    }
+
+      /* 一鍵登入／登出（261226m）：有任何一筆設好自動登入才出現。小視窗唯讀，不放 */
+      if (!RO && window.AutoLogin && entries.some(function (x) { return AutoLogin.canUse(tab, x) && AutoLogin.ready(x); })) {
+        var ab = document.createElement('div');
+        ab.className = 'link-bar al-bar';
+        [['login', '登入已勾選'], ['logout', '登出已勾選']].forEach(function (d) {
+          var b = document.createElement('button');
+          b.className = 'link-mini';
+          b.title = '一個做完再做下一個。只算有勾選、而且設好位置的';
+          b.addEventListener('click', function () { AutoLogin.runAll(d[0], tab); });
+          autoBtns.push(function () {
+            var c = AutoLogin.picked(tab, d[0]).length;
+            b.textContent = d[1] + '（' + c + '）';
+            b.disabled = c === 0;
+          });
+          ab.appendChild(b);
+        });
+        body.appendChild(ab);
+      }    }
 
     entries.forEach(function (item) {
       var okey = tab.id + '::' + item.id;

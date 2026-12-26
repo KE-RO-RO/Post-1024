@@ -11,6 +11,7 @@
   var EXT_ID = 'iloillamjcdbaoamejnimajpeicgcacl';   // 由 extension/manifest.json 的 key 決定，不會變
   var ui = null;       // app.js 注入
   var current = null;  // 進行中的那一次 { port, totp }
+  var batch = null;    // 進行中的一鍵登入／登出
 
   function setUI(x) { ui = x; }
 
@@ -85,31 +86,46 @@
     return item ? { tab: tab, item: item, list: list } : null;
   }
 
-  /** @param {Object|null} totp 這一次要用的 TOTP 帳號（只留在記憶體，成功或關掉就丟） */
-  function start(mode, tab, item, totp) {
+  /**
+   * @param {Object|null} totp 這一次要用的 TOTP 帳號（只留在記憶體，成功或關掉就丟）
+   * @param {Object} [job] 一鍵登入／登出的其中一筆 { remote, no, of, end(kind, text) }。
+   *   kind：ok 成功、unsure 不能確定、fail 失敗；halt 做到一半要整批停、none 還沒做就要整批停
+   */
+  function start(mode, tab, item, totp, job) {
     // 連著另一個設定檔時，一律交給那一邊；這裡只換了傳話的路，能給什麼仍由下面的 answer 決定
     var remote = RemoteLink.connected();
+    // 整批做到一半斷線，不能改成在這個設定檔登入
+    if (job && job.remote !== remote) { job.end('none', '跟另一個設定檔的連線斷了'); return null; }
     var port = remote ? RemoteLink.open() : connect();
-    if (!port) { showInstall(); return; }
+    if (!port) { if (job) job.end('none', '找不到登入助手'); else showInstall(); return null; }
     var who = '「' + (item.name || '未命名') + '」';
-    if (remote) Clip.toast(who + '已送到另一個設定檔');
+    if (remote && !job) Clip.toast(who + '已送到另一個設定檔');
     var run = current = { port: port, totp: totp };
-    var tabId = tab.id, itemId = item.id;
+    var tabId = tab.id, itemId = item.id, told = false;
+    function tell(kind, text) { told = true; job.end(kind, text); }
 
-    port.onDisconnect.addListener(function () {
+    port.onDisconnect.addListener(function (why) {
       var err = !remote && runtime().lastError;      // 讀一次，不然主控台會多一行紅字
       run.totp = null;
       if (current === run) current = null;
+      if (job) {
+        if (told) return;
+        if (err || why === 'none') tell('none', '找不到登入助手');
+        else if (remote && !RemoteLink.connected()) tell('halt', '做到一半連線斷了，請看一眼網站');
+        else tell('halt', '助手視窗被關掉，做到一半，請看一眼網站');
+        return;
+      }
       if (err) showInstall();
     });
 
     port.onMessage.addListener(function (m) {
       if (!m) return;
+      if (m.type === 'busy' && job) { tell('none', '登入助手還在忙別的，處理完或關掉它的視窗再做'); return; }
       if (m.type === 'busy') { Clip.toast((remote ? '另一個設定檔的' : '') + '登入助手還在忙上一個，' + who + '這次沒有執行。等它完成再按', true); return; }
       if (m.type === 'done') {
+        if (m.ok) run.totp = null;         // 失敗時可以在助手視窗再試一次，先不收
+        if (job) { tell(m.unsure ? 'unsure' : m.ok ? 'ok' : 'fail', String(m.text || '').split('\n')[0]); return; }
         if (m.text) Clip.toast(who + String(m.text).split('\n')[0], !m.ok);
-        if (!m.ok) return;         // 失敗時可以在助手視窗再試一次，先不收
-        run.totp = null;
         return;
       }
       if (m.type !== 'ask') return;
@@ -143,8 +159,9 @@
 
     port.postMessage({ type: 'start', mode: mode, item: {
       id: itemId, name: item.name, url: item.urls[0].url,
-      f: (item.auto && item.auto.f) || {}, hasOtp: !!totp
+      f: (item.auto && item.auto.f) || {}, hasOtp: !!totp, no: job ? job.no : 0, of: job ? job.of : 0
     } });
+    return run;
   }
 
   function totpCards() {
@@ -178,6 +195,7 @@
 
   /** 設定：先選對應的 TOTP 帳號，再比照別筆，或到網頁上點選位置 */
   function setup(tab, item) {
+    if (batch) { Clip.toast('一鍵' + batch.word + '還在進行', true); return; }
     var wrap = document.createElement('div');
     var l = document.createElement('label');
     l.textContent = '對應的 TOTP 帳號（好幾個網站可以選同一個）';
@@ -266,8 +284,19 @@
     save = document.querySelector('#modalFooter .btn-primary');
   }
 
+  /** 讀出對應的 TOTP 帳號，找不到回 null。剛解鎖時畫面用的明文可能還沒解回來，所以直接解這一次要用的 */
+  function readTotp(link) {
+    var now = DB.findTab(link.tab);
+    if (!now || now.type !== 'totp') return Promise.resolve(null);
+    return (DB.isVaultTab(now) ? Vault.decryptFor(now.id, now.enc) : Promise.resolve(ui.entries(now))).then(function (list) {
+      var hit = (list || []).filter(function (x) { return x && x.id === link.id; })[0];
+      return (hit && DB.totpNormalizeEntry(hit)) || null;
+    }, function () { return null; });
+  }
+
   /** 登入：卡片解鎖著就直接做。TOTP 卡鎖著時算不出驗證碼，請使用者解鎖那一張，之後就不用再輸入 */
   function login(tab, item) {
+    if (batch) { Clip.toast('一鍵' + batch.word + '還在進行', true); return; }
     if (!runtime() && !RemoteLink.connected()) { showInstall(); return; }
     var link = item.auto.totp;
     if (!link) { go(null); return; }
@@ -282,14 +311,7 @@
     function lost() { Clip.toast('找不到對應的 TOTP 帳號，請按「設定」重選', true); }
 
     function read() {
-      // 剛解鎖時畫面用的明文可能還沒解回來，所以直接解這一次要用的
-      var now = DB.findTab(link.tab);
-      if (!now) { lost(); return; }
-      (DB.isVaultTab(now) ? Vault.decryptFor(now.id, now.enc) : Promise.resolve(ui.entries(now))).then(function (list) {
-        var hit = (list || []).filter(function (x) { return x && x.id === link.id; })[0];
-        var t = hit && DB.totpNormalizeEntry(hit);
-        if (t) go(t); else lost();
-      }, lost);
+      readTotp(link).then(function (t) { if (t) go(t); else lost(); });
     }
 
     function go(t) {
@@ -299,11 +321,183 @@
     }
   }
 
-  function logout(tab, item) { start('logout', tab, item, null); }
+  function logout(tab, item) {
+    if (batch) { Clip.toast('一鍵' + batch.word + '還在進行', true); return; }
+    start('logout', tab, item, null);
+  }
+
+  /* ---------- 一鍵登入／登出（261226m） ----------
+     一筆做完才做下一筆，每次只交出那一筆的帳密。失敗的記下來繼續做；連線斷了、助手被關掉、
+     卡片鎖起來就整批停，不會自動重試 */
+
+  function picked(tab, mode) {
+    return (ui.entries(tab) || []).filter(function (x) {
+      return x.off !== true && canUse(tab, x) && (mode === 'login' ? ready(x) : canLogout(x));
+    });
+  }
+
+  function runAll(mode, tab, onlyIds) {
+    if (batch) { Clip.toast('一鍵' + batch.word + '還在進行', true); return; }
+    if (!runtime() && !RemoteLink.connected()) { showInstall(); return; }
+    var list = ui.entries(tab);
+    if (!list) { Clip.toast('卡片已經鎖定，請先解鎖', true); return; }
+    var word = mode === 'login' ? '登入' : '登出';
+    // 只有網址、不需要登入的不列；有帳密但還沒設好的列出來，才不會以為全部做完了
+    var rows = list.filter(function (x) {
+      return canUse(tab, x) && (onlyIds ? onlyIds.indexOf(x.id) >= 0 : x.off !== true);
+    }).map(function (x) {
+      var can = mode === 'login' ? ready(x) : canLogout(x);
+      return { id: x.id, name: x.name || '未命名', can: can, link: (x.auto && x.auto.totp) || null, totp: null,
+        kind: 'todo', text: can ? '' : mode === 'login' || !ready(x) ? '還沒設定位置' : '還沒設定登出鈕' };
+    });
+    var jobs = rows.filter(function (r) { return r.can; });
+    if (!jobs.length) return;
+
+    // 會用到的 TOTP 卡先解鎖好，中途就不會再停下來問
+    var cards = [];
+    if (mode === 'login') jobs.forEach(function (r) { if (r.link && cards.indexOf(r.link.tab) < 0) cards.push(r.link.tab); });
+    (function unlock() {
+      var c = cards.map(function (id) { return DB.findTab(id); }).filter(function (t) {
+        return t && t.type === 'totp' && DB.isVaultTab(t) && !Vault.isCardUnlocked(t.id);
+      })[0];
+      if (c) {
+        ui.open(c, unlock, '一鍵登入會用到「' + (c.title || '未命名') + '」裡的驗證碼，那張卡片還鎖著。先解鎖一次，中途就不會再問。');
+        return;
+      }
+      if (batch) return;
+      var b = batch = { word: word, run: null, stop: false, at: -1 };
+      Promise.all(jobs.map(function (r) {
+        return mode === 'login' && r.link ? readTotp(r.link).then(function (t) { r.totp = t; }) : null;
+      })).then(function () { return RemoteLink.connected() || installed(); }).then(function (has) {
+        if (has) { go(b); return; }
+        batch = null;
+        showInstall();
+      });
+    })();
+
+    var wrap, head, box, stopBtn;
+
+    function go(b) {
+      var remote = RemoteLink.connected();
+      wrap = document.createElement('div');
+      head = document.createElement('p');
+      head.className = 'dv-p';
+      head.setAttribute('role', 'status');
+      box = document.createElement('div');
+      box.className = 'al-list';
+      wrap.appendChild(head);
+      wrap.appendChild(box);
+      ui.show({ title: '一鍵' + word, body: wrap, noEscape: true, buttons: [{ text: '停止', onClick: halt }] });
+      stopBtn = document.querySelector('#modalFooter button');
+
+      /* 第一下：做完這一個就停；第二下：馬上停（例如正在等圖文驗證） */
+      function halt() {
+        if (batch !== b) return;
+        if (!b.stop) { b.stop = true; stopBtn.textContent = '不等了，馬上停'; draw(); return; }
+        var r = jobs[b.at];
+        if (b.run) try { b.run.port.disconnect(); } catch (e) { /* 已經斷了 */ }
+        r.end('halt', '做到一半停下來，請看一眼網站');
+      }
+
+      next();
+
+      function next() {
+        b.at++;
+        b.run = null;
+        if (b.stop || b.at >= jobs.length) { over(); return; }
+        var r = jobs[b.at], ended = false;
+        r.end = function (kind, text) {
+          var halted = kind === 'halt' || kind === 'none';
+          r.kind = kind === 'halt' ? 'fail' : kind === 'none' ? 'todo' : kind;
+          r.text = text;
+          r.totp = null;
+          // 最後一筆失敗後，使用者可能在助手視窗再試一次：只更新結果，不再往下做
+          if (ended) { if (batch !== b) over(); return; }
+          ended = true;
+          if (halted) b.stop = true;
+          // 等這一輪訊息處理完再開下一個，助手才來得及回報「可以換下一個」
+          setTimeout(next, 0);
+        };
+        r.kind = 'now';
+        r.text = '';
+        draw();
+        var open = ui.entries(DB.findTab(tab.id) || {});
+        if (!open) { r.end('none', '卡片已經鎖定'); return; }
+        var now = live(tab.id, r.id);
+        if (!now) { r.end('fail', '這一筆已經不在卡片裡'); return; }
+        if (mode === 'login' && r.link && !r.totp) { r.end('fail', '找不到對應的 TOTP 帳號，請按「設定」重選'); return; }
+        b.run = start(mode, now.tab, now.item, r.totp, { remote: remote, no: b.at + 1, of: jobs.length, end: r.end });
+      }
+
+      function count(k) { return rows.filter(function (r) { return r.kind === k; }).length; }
+
+      function draw() {
+        var r = jobs[b.at];
+        if (batch === b && r) {
+          head.textContent = '第 ' + (b.at + 1) + '／' + jobs.length + ' 個：「' + r.name + '」。' +
+            (b.stop ? '做完這一個就停。' : mode === 'login' ? '要輸入圖文驗證時，助手視窗會跳出來。' : '');
+        } else {
+          head.textContent = summary();
+        }
+        var order = { fail: 0, unsure: 1, todo: 2, ok: 3 };
+        // 做完之後，要處理的排前面
+        var show = batch === b ? rows : rows.slice().sort(function (x, y) { return order[x.kind] - order[y.kind]; });
+        box.textContent = '';
+        show.forEach(function (x) {
+          var d = document.createElement('div');
+          d.className = 'al-item ' + x.kind;
+          var i = document.createElement('span');
+          i.className = 'al-mark';
+          i.textContent = { ok: '✓', fail: '✕', unsure: '？', now: '…', todo: '－' }[x.kind];
+          var n = document.createElement('div');
+          n.className = 'dv-name';
+          n.textContent = x.name;
+          var t = x.kind === 'ok' ? '' : x.text || (x.kind === 'todo' && batch !== b ? '沒有做' : '');
+          if (t) { var s = document.createElement('small'); s.textContent = t; n.appendChild(s); }
+          d.appendChild(i);
+          d.appendChild(n);
+          box.appendChild(d);
+        });
+        if (batch === b && box.querySelector('.now')) box.querySelector('.now').scrollIntoView({ block: 'nearest' });
+      }
+
+      function summary() {
+        return [['ok', '成功'], ['fail', '失敗'], ['unsure', '不能確定'], ['todo', '沒有做']].filter(function (x) {
+          return count(x[0]) || x[0] === 'ok';
+        }).map(function (x) { return x[1] + ' ' + count(x[0]) + ' 個'; }).join('、');
+      }
+
+      function over() {
+        if (batch === b) batch = null;
+        jobs.forEach(function (r) { r.totp = null; });
+        draw();
+        var again = jobs.filter(function (r) { return r.kind === 'fail' || r.kind === 'todo'; }).map(function (r) { return r.id; });
+        // 進行中如果跳出別的彈窗，不去蓋掉它
+        if (!wrap.isConnected && !document.getElementById('modalBackdrop').hidden) {
+          Clip.toast('一鍵' + word + '：' + summary(), count('ok') !== rows.length);
+          return;
+        }
+        var btns = [{ text: '關閉', cls: again.length ? '' : 'btn-primary', onClick: ui.close }];
+        if (again.length) btns.push({ text: '再做沒成功的（' + again.length + '）', cls: 'btn-primary', onClick: function () {
+          ui.close();
+          var t = DB.findTab(tab.id);
+          if (!t) return;
+          if (ui.entries(t)) runAll(mode, t, again);
+          else ui.open(t, function () {
+            Vault.decryptFor(t.id, t.enc).then(function (x) {
+              if (!ui.entries(t)) Vault.setPlain(t.id, DB.normalizeLinkEntries(x || []));
+              runAll(mode, DB.findTab(t.id), again);
+            });
+          });
+        } });
+        ui.show({ title: '一鍵' + word + '結果', body: wrap, noEscape: true, buttons: btns });
+      }
+    }
+  }
 
   window.AutoLogin = {
     setUI: setUI, canUse: canUse, ready: ready, canLogout: canLogout,
-    setup: setup, login: login, logout: logout, EXT_ID: EXT_ID,
+    setup: setup, login: login, logout: logout, picked: picked, runAll: runAll, EXT_ID: EXT_ID,
     connect: connect, installed: installed, installSteps: installSteps
   };
 })();
