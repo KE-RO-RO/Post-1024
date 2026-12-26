@@ -36,6 +36,11 @@ function ask(what) {
   });
 }
 
+/** 告訴背景程式這個視窗能不能被下一個指令換掉：有結果了、或位置都存好了才可以 */
+function idle(on) {
+  if (!closed) port.postMessage({ type: 'idle', on: on });
+}
+
 function status(text, cls) {
   $('status').textContent = text;
   $('status').className = cls || '';
@@ -125,6 +130,19 @@ async function allow() {
   foot();
 }
 
+/** 把助手視窗叫到最上層。開網站分頁時瀏覽器會把那個視窗叫到前面，助手就被蓋住了。
+    系統有時不讓視窗自己搶到前面，那就縮小再還原一次 */
+async function raise() {
+  try {
+    const id = (await chrome.windows.getCurrent()).id;
+    await chrome.windows.update(id, { focused: true });
+    await sleep(300);
+    if (document.hasFocus()) return;
+    await chrome.windows.update(id, { state: 'minimized' });
+    await chrome.windows.update(id, { state: 'normal', focused: true });
+  } catch (e) { /* 視窗剛好關了 */ }
+}
+
 async function openTab(url) {
   const opt = { url: url, active: true };
   try { await chrome.windows.get(pageWindow); opt.windowId = pageWindow; } catch (e) { /* 原本的視窗關了 */ }
@@ -132,6 +150,7 @@ async function openTab(url) {
   const map = (await chrome.storage.session.get('tabs')).tabs || {};
   map[item.id] = tabId;                               // 只記「哪一筆在哪個分頁」，登出時用
   await chrome.storage.session.set({ tabs: map });
+  raise();
 }
 
 /** 這一筆之前開過、而且還停在同一個網站的分頁 */
@@ -179,7 +198,15 @@ function stepDone(bad) {
 function finish(ok, text) {
   stepDone(!ok);
   status(text, ok ? 'good' : 'bad');
-  if (!closed) port.postMessage({ type: 'done', mode: mode, ok: ok });
+  if (!ok) raise();
+  if (!closed) port.postMessage({ type: 'done', mode: mode, ok: ok, text: text });
+  idle(true);
+}
+
+/** 確定成功的，讓人看一眼就自己關掉，不用一個一個關 */
+function bye() {
+  endFoot(false);
+  setTimeout(function () { window.close(); }, 2500);
 }
 
 /* ---------- 登入 ---------- */
@@ -218,6 +245,7 @@ async function captcha() {
   }
 
   let cur = await show('');
+  raise();                                            // 要人輸入了
   const typed = await new Promise(function (ok, no) {
     input.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter' || e.isComposing) return;
@@ -250,6 +278,7 @@ async function otp() {
 }
 
 async function login(again) {
+  idle(false);
   $('main').textContent = '';
   foot();
   status('登入中，請不要關掉這個視窗');
@@ -263,7 +292,7 @@ async function login(again) {
       if (await loaded() && item.f.logout && (await see('logout') || await see('menu'))) return 'in';
       return null;
     }, 20000);
-    if (at === 'in') { finish(true, '這個網站本來就是登入狀態'); endFoot(false); return; }
+    if (at === 'in') { finish(true, '這個網站本來就是登入狀態'); bye(); return; }
     if (!at) throw new Error('找不到密碼欄，可能是網頁沒開成功，或欄位位置變了');
 
     step('填入帳號密碼');
@@ -299,7 +328,7 @@ async function login(again) {
     }, 20000);
     if (!res) throw new Error('還停在登入畫面，請看網站上顯示什麼原因');
     finish(true, res === 'sure' ? '已登入' : '登入畫面已經離開，但還不能確定有沒有成功，請看一眼網站分頁');
-    endFoot(false);
+    if (res === 'sure') bye(); else endFoot(false);
   } catch (e) {
     captcha.abort = null;
     Array.from(document.querySelectorAll('.cap')).forEach(function (x) { x.remove(); });
@@ -317,6 +346,7 @@ function endFoot(retry) {
 /* ---------- 登出 ---------- */
 
 async function logout() {
+  idle(false);
   $('main').textContent = '';
   foot();
   status('登出中…');
@@ -353,7 +383,7 @@ async function logout() {
       throw new Error('按了登出，但沒有看到登入畫面，請自己看一眼網站分頁');
     }
     finish(true, '已登出');
-    endFoot(false);
+    bye();
   } catch (e) {
     finish(false, e.message);
     endFoot(true);
@@ -399,6 +429,7 @@ async function pick(k, kind) {
 }
 
 function drawSetup() {
+  idle(false);
   $('main').textContent = '';
   FIELDS.forEach(function (x) {
     const k = x[0];
@@ -423,6 +454,7 @@ function drawSetup() {
     if (item.f.cap && !item.f.img) { status('設了圖文驗證輸入欄，也要點選圖片', 'bad'); return; }
     try {
       await ask({ save: item.f });
+      idle(true);
       ev.target.textContent = '✓ 已儲存';              // 再改任何一項，重畫後會變回「儲存」
       status(item.f.logout ? '已儲存，可以關掉這個視窗了' : '已儲存。登出鈕可以之後再補設定', 'good');
     } catch (e) { status(e.message, 'bad'); }

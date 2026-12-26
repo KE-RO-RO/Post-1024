@@ -1,10 +1,10 @@
 /* 便籤登入助手：背景程式只做一件事——把便籤工具的分頁跟助手視窗接起來。
    - 誰能連進來由 manifest 的 externally_connectable 決定（只有便籤工具那一個網址），這裡再擋掉 iframe
    - 帳號密碼與驗證碼只是經過，不寫進任何儲存空間、也不印在主控台
-   - 一次只跑一件事 */
+   - 一次只跑一件事。上一件已經有結果、只是視窗還開著的話，直接換成新的 */
 'use strict';
 
-let run = null;   // { page, panel, windowId, start }
+let run = null;   // { page, panel, windowId, start, idle }
 
 function send(port, msg) {
   try { if (port) port.postMessage(msg); } catch (e) { /* 另一頭已經關了 */ }
@@ -21,6 +21,11 @@ chrome.runtime.onConnectExternal.addListener(function (port) {
   const s = port.sender || {};
   if (port.name !== 'login-helper' || s.frameId !== 0 || !s.tab) { port.disconnect(); return; }
 
+  if (run && run.idle) {
+    const old = run.windowId;
+    endRun(run);
+    if (old) chrome.windows.remove(old).catch(function () { /* 剛好自己關了 */ });
+  }
   if (run) {
     send(port, { type: 'busy' });
     if (run.windowId) chrome.windows.update(run.windowId, { focused: true }).catch(function () {});
@@ -28,7 +33,7 @@ chrome.runtime.onConnectExternal.addListener(function (port) {
     return;
   }
 
-  const r = run = { page: port, panel: null, windowId: 0, start: null };
+  const r = run = { page: port, panel: null, windowId: 0, start: null, idle: false };
 
   port.onMessage.addListener(function (m) {
     if (run !== r || !m) return;
@@ -52,7 +57,9 @@ chrome.runtime.onConnect.addListener(function (port) {
   r.panel = port;
   port.onMessage.addListener(function (m) {
     // ping 只是讓背景程式不要在等人輸入的時候睡著
-    if (run === r && m && m.type !== 'ping') send(r.page, m);
+    if (run !== r || !m || m.type === 'ping') return;
+    if (m.type === 'idle') { r.idle = !!m.on; return; }
+    send(r.page, m);
   });
   port.onDisconnect.addListener(function () { endRun(r); });
   send(port, r.start);
