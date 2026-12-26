@@ -196,6 +196,19 @@
     });
   }
 
+  /** 只驗主密碼（不接受復原金鑰）。v 不給就驗現在這份資料的 */
+  function verifyPassword(password, v) {
+    v = v || DB.raw().vault;
+    if (!subtle || !v || !v.pwd) return Promise.reject(new Error('尚未建立'));
+    return unwrapWithPassword(v.pwd, password, WRAP_USAGES).then(function () { return true; });
+  }
+  /** 只驗復原金鑰 */
+  function verifyRecovery(key) {
+    var v = DB.raw().vault;
+    if (!subtle || !v || !v.rec) return Promise.reject(new Error('尚未建立'));
+    return unwrapWithPassword(v.rec, normalizeRecoveryKey(key), WRAP_USAGES).then(function () { return true; });
+  }
+
   /** 第一次使用時建立主金鑰。回傳復原金鑰，只在這一刻出現一次。 */
   function setupMaster(password) {
     if (!subtle) return Promise.reject(new Error('這個環境不支援加密'));
@@ -445,6 +458,8 @@
     unlockCard: unlockCard,
     verifyCard: verifyCard,
     openOnce: openOnce,
+    verifyPassword: verifyPassword,
+    verifyRecovery: verifyRecovery,
     isCardUnlocked: isCardUnlocked,
     lockCard: lockCard,
     lockAll: lockAll,

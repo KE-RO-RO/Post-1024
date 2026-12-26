@@ -3030,6 +3030,11 @@
       });
       row.appendChild(nowBtn);
       row.appendChild(outBtn);
+      var devBtn = document.createElement('button');
+      devBtn.textContent = '登入裝置';
+      devBtn.title = '看哪些裝置登入中、從主裝置登出別台';
+      devBtn.addEventListener('click', function () { p.hidden = true; Devices.open(); });
+      row.appendChild(devBtn);
     }
 
     p.appendChild(row);
@@ -4376,6 +4381,10 @@
       '按雲朵登入時會讓你選帳號，也可以輸入其他帳號；這個分頁裡已經是別的帳號的資料時，會先問你要不要換',
       '重新整理後如果沒有自動登入會跳提醒；重新登入之前改的東西都還在，登入後會補傳。' +
         '另一台在這段時間也改過的話，會問你要留哪一邊',
+      '<b>登入裝置</b>（在雲朵面板裡）：看哪些裝置在用。先把自己的電腦或手機設為<b>主裝置</b>，就能登出別台；' +
+        '對方連上網路後約一分鐘內登出，沒上傳的內容會一起清掉。更換主裝置要復原金鑰',
+      '超過 30 分鐘沒辦法跟雲端確認時會先遮住畫面，重新登入就回來，內容都還在',
+      '<b>帳號被盜</b>：先處理 Google 帳號，再回來登出其他裝置，步驟在「登入裝置 → 帳號被盜怎麼辦」',
       '建議偶爾「匯出資料」留一份：雲端那份跟著你改，誤刪也會同步過去。<b>匯出的檔案不含最近刪除</b>（刪掉的東西不會跟著檔案跑出去）',
       '<b>給別人卡片</b>：☰「匯出卡片給別人」（或卡片 ⋯「匯出這張給別人」）存成檔案，' +
         '對方用「匯入資料」選那個檔，會<b>加成新卡片</b>（放進同名的分類，沒有就新建），不會蓋掉他原本的東西。' +
@@ -4637,7 +4646,12 @@
        的視窗擋住很煩。但這個分頁先前登入過時會自動去靜默取一次權杖
        （drive.js 的 resume），那個動作不跳任何視窗，所以重新整理之後
        資料會自己回來。 */
+    Devices.init({
+      show: showModal, close: closeModal, input: labeledInput, prompt: promptModal,
+      toast: function (t, bad) { Clip.toast(t, bad); }, stamp: stampText
+    });
     Drive.init({
+      onSignedIn: Devices.onSignedIn,
       onStatus: updateSyncBtn,
       onConflict: askConflict,
       onAccountSwitch: askAccountSwitch,

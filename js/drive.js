@@ -78,11 +78,14 @@
   var ui = {
     onStatus: function () {}, onConflict: function () {}, onResumeFail: function () {},
     // 沒掛的話（測試）一律同意換帳號
-    onAccountSwitch: function () { return Promise.resolve(true); }
+    onAccountSwitch: function () { return Promise.resolve(true); },
+    // 拿到權杖、載入資料之前（devices.js：這台有沒有被踢除）。回 false 就不同步
+    onSignedIn: function () { return Promise.resolve(true); }
   };
   var autoTimer = null;
   var renewTimer = null;
   var started = false;
+  var epoch = 0;       // 每次清掉資料就加一：清掉之前開始的同步，回來時不能再寫東西（261226c）
 
   /* 這個分頁先前登入過沒有。用來決定要不要自動靜默取權杖（B）。 */
   var seenLogin = false;
@@ -395,10 +398,12 @@
   function upload(keepalive) {
     var text = DB.exportJson();
     var sentAt = DB.raw().updatedAt;
+    var ep = epoch;
     var p = st.fileId
       ? backend.update(st.fileId, text, keepalive)
       : backend.create(text);
     return p.then(function (id) {
+      if (ep !== epoch) return;
       if (id) st.fileId = id;
       st.at = sentAt;
       st.dirty = DB.raw().updatedAt !== sentAt;
@@ -452,13 +457,17 @@
       return Promise.resolve('offline');
     }
     setState('syncing');
+    var ep = epoch;
+    function alive() { if (ep !== epoch) throw new Error('已登出'); }
 
     return backend.findFile().then(function (id) {
+      alive();
       st.fileId = id || st.fileId;
       if (opt.force === 'up') return upload().then(function () { return 'up'; });
       if (!id) return upload().then(function () { return 'up'; });
 
       return backend.download(id).then(function (text) {
+        alive();
         var cloudAt = '';
         try { cloudAt = (JSON.parse(text) || {}).updatedAt || ''; } catch (e) { cloudAt = ''; }
         if (opt.force === 'down') { applyCloud(text); return 'down'; }
@@ -476,6 +485,7 @@
         return 'none';
       });
     }).then(function (r) {
+      alive();
       if (r !== 'conflict') {
         st.syncedAt = new Date().toISOString();
         saveLocal();
@@ -483,6 +493,7 @@
       }
       return r;
     }).catch(function (e) {
+      if (ep !== epoch) return 'out';
       var r = explain(e);          // D：把原因講清楚，不要一律「需要重新登入」
       setState(r.state, r.msg);
       return 'error';
@@ -557,7 +568,13 @@
       saveLocal();
       scheduleRenew();
       emit();
-      return syncNow();
+      return checkThenSync(false);
+    });
+  }
+
+  function checkThenSync(resuming) {
+    return Promise.resolve(ui.onSignedIn({ resume: resuming })).then(function (ok) {
+      return ok ? syncNow() : 'out';
     });
   }
 
@@ -574,7 +591,7 @@
       st.state = 'ok';
       scheduleRenew();
       emit();
-      return syncNow();
+      return checkThenSync(true);
     }, function () {
       setState('out', '尚未登入雲端同步');
       /* 畫面上還有資料時要講出來（v4.30）：使用者看得到東西、以為還在同步，
@@ -598,9 +615,30 @@
     opt = opt || {};
     var pending = st.dirty && st.state !== 'out';
 
-    function finish() {
+    function finish() { return wipe(true); }
+
+    if (!pending || opt.force) {
+      if (!pending) return Promise.resolve(finish());
+      // 使用者確認過了：盡力補傳一次，傳不成也照樣清
+      return upload().then(finish, finish);
+    }
+
+    // 有沒上傳的變更：先試著傳完
+    return upload().then(finish, function () {
+      setState('offline', '有變更還沒上傳到雲端');
+      return 'pending';
+    });
+  }
+
+  /**
+   * 清掉這個分頁的資料與登入狀態。
+   * @param {boolean} revoke 要不要順便撤銷授權。被踢除時不撤銷：撤銷的是整個帳號對這個工具的
+   *        授權，會連主裝置一起受影響
+   */
+  function wipe(revoke) {
+      epoch++;
       try {
-        if (token && window.google && window.google.accounts && window.google.accounts.oauth2) {
+        if (revoke === true && token && window.google && window.google.accounts && window.google.accounts.oauth2) {
           window.google.accounts.oauth2.revoke(token, function () {});
         }
       } catch (e) { /* 撤銷失敗不影響本機登出 */ }
@@ -620,18 +658,16 @@
       clearLocal();
       emit();
       return 'done';
-    }
+  }
 
-    if (!pending || opt.force) {
-      if (!pending) return Promise.resolve(finish());
-      // 使用者確認過了：盡力補傳一次，傳不成也照樣清
-      return upload().then(finish, finish);
-    }
-
-    // 有沒上傳的變更：先試著傳完
-    return upload().then(finish, function () {
-      setState('offline', '有變更還沒上傳到雲端');
-      return 'pending';
+  /** 雲端那份資料的主密碼包裹。被踢除過的裝置重新登入時，載入資料之前先驗密碼用 */
+  function cloudVault() {
+    return backend.findFile().then(function (id) {
+      if (!id) return null;
+      return backend.download(id).then(function (text) {
+        var v = (JSON.parse(text) || {}).vault;
+        return v && v.pwd ? v : null;
+      });
     });
   }
 
@@ -640,6 +676,7 @@
     if (opt && opt.onConflict) ui.onConflict = opt.onConflict;
     if (opt && opt.onResumeFail) ui.onResumeFail = opt.onResumeFail;
     if (opt && opt.onAccountSwitch) ui.onAccountSwitch = opt.onAccountSwitch;
+    if (opt && opt.onSignedIn) ui.onSignedIn = opt.onSignedIn;
     if (started) { emit(); return; }
     started = true;
     loadLocal();
@@ -685,6 +722,12 @@
     resume: resume,
     syncNow: syncNow,
     isSignedIn: function () { return st.state !== 'out'; },
+    // 給 devices.js：權杖還有效才發請求，不為了檢查去叫出 Google 的視窗
+    request: api,
+    canRequest: function () { return st.state !== 'out' && !!token && now() < tokenExp - 60000; },
+    linked: function () { return seenLogin; },     // 這個分頁登入過、還沒登出（自動續登失敗也算）
+    wipe: wipe,
+    cloudVault: cloudVault,
     /* 測試接縫：整組換掉後端就能在沒有網路的環境跑完整流程 */
     _decide: decide,
     _setBackend: function (b) { backend = b; },
