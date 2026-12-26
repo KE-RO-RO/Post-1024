@@ -113,29 +113,45 @@ async function loaded() {
   try { return (await chrome.tabs.get(tabId)).status === 'complete'; } catch (e) { throw new Error('網站的分頁被關掉了'); }
 }
 
-function origins() {
-  const set = {};
-  set[new URL(item.url).origin] = 1;
-  Object.keys(item.f).forEach(function (k) { set[item.f[k].o] = 1; });
-  return Object.keys(set).map(function (o) {
+/** 權限的格式不含連接埠，同一台主機只留一個 */
+function patterns(list) {
+  return Array.from(new Set(list.map(function (o) {
     const u = new URL(o);
-    return u.protocol + '//' + u.hostname + '/*';     // 權限的格式不含連接埠
-  });
+    return u.protocol + '//' + u.hostname + '/*';
+  })));
 }
 
-/** 權限一定要由使用者按一下才能要。已經允許過就直接往下。 */
+function origins() {
+  return patterns([item.url].concat(Object.keys(item.f).map(function (k) { return item.f[k].o; })));
+}
+
+/** 權限一定要由使用者按一下才能要。已經允許過就直接往下。
+    整批時 item.all 帶著後面每一筆的網站，一次問完；不允許就整批不做。回傳 false 表示不往下做 */
 async function allow() {
-  const want = { origins: origins() };
-  if (await chrome.permissions.contains(want)) return;
-  status('第一次在這台電腦使用，要先允許登入助手操作這個網站：\n' + want.origins.join('\n'));
-  await new Promise(function (ok) {
-    foot(button('允許這個網站', function () {
-      chrome.permissions.request(want).then(function (yes) {
-        if (yes) ok(); else status('沒有允許，登入助手就不能操作這個網站', 'bad');
-      });
+  const all = !!item.all, lack = [];
+  for (const o of all ? patterns(item.all) : origins()) {
+    if (!await chrome.permissions.contains({ origins: [o] })) lack.push(o);
+  }
+  if (!lack.length) return true;
+  const names = lack.map(function (o) { return o.slice(0, -2); }).join('\n');
+  status(all ? '這次有 ' + lack.length + ' 個網站還沒允許，允許一次就會記住：\n' + names
+    : '第一次在這台電腦使用，要先允許登入助手操作這個網站：\n' + names);
+  if (all) { port.postMessage({ type: 'allow', on: true }); raise(true); }
+  const yes = await new Promise(function (done) {
+    foot(button(all ? '全部允許' : '允許這個網站', function () {
+      chrome.permissions.request({ origins: lack }).then(function (y) {
+        if (y || all) done(y); else status('沒有允許，登入助手就不能操作這個網站', 'bad');
+      }, function (e) { status('瀏覽器沒有接受：' + e.message, 'bad'); });
     }, 'main'), button('關閉', function () { window.close(); }));
   });
+  if (closed) return false;
   foot();
+  if (yes) { if (all) port.postMessage({ type: 'allow', on: false }); return true; }
+  status('沒有允許，所以沒有開始做。要做的話，回便籤工具再按一次', 'bad');
+  port.postMessage({ type: 'done', mode: mode, ok: false, none: true, text: '沒有允許登入助手操作這些網站' });
+  idle(true);
+  endFoot(false);
+  return false;
 }
 
 /** 把助手視窗叫到最上層。開網站分頁時瀏覽器會把那個視窗叫到前面，助手就被蓋住了。
@@ -526,7 +542,7 @@ port.onMessage.addListener(async function (m) {
   pageWindow = m.pageWindow;
   $('title').textContent = { login: '登入', logout: '登出', setup: '設定位置' }[mode] + '：' + (item.name || '未命名') +
     (item.of > 1 ? '（' + item.no + '／' + item.of + '）' : '');
-  await allow();
+  if (!await allow()) return;
   await ({ login: login, logout: logout, setup: setup }[mode])();
 });
 port.onDisconnect.addListener(function () {
