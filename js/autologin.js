@@ -149,7 +149,32 @@
     return DB.raw().tabs.filter(function (t) { return t.type === 'totp'; });
   }
 
-  /** 設定：先選對應的 TOTP 帳號，再到網頁上點選位置 */
+  /** 已經設好位置、可以拿來比照的其他筆。鎖著的卡片讀不到，只回報有幾張 */
+  function samples(itemId) {
+    var out = { list: [], locked: 0 };
+    DB.raw().tabs.forEach(function (t) {
+      if (t.type === 'totp' || t.encrypted !== true) return;
+      var list = ui.entries(t);
+      if (!list) { out.locked++; return; }
+      list.forEach(function (x) { if (x.id !== itemId && canUse(t, x) && ready(x)) out.list.push({ tab: t, item: x }); });
+    });
+    return out;
+  }
+
+  /** 照抄別筆的位置，只把網址換成這一筆的。登入頁在別的主機上的（例如共用的登入網站）維持原樣 */
+  function copyFields(src, item) {
+    var from = new URL(src.urls[0].url), to = new URL(item.urls[0].url), out = {};
+    Object.keys(src.auto.f).forEach(function (k) {
+      var v = src.auto.f[k], u = new URL(v.o), o = v.o;
+      if (u.origin === from.origin) o = to.origin;
+      // 網址寫 http、網站自己轉到 https 這種：主機換掉，其他照記下來的
+      else if (u.hostname === from.hostname) o = u.protocol + '//' + to.hostname + (u.port ? ':' + u.port : '');
+      out[k] = { s: v.s, o: o, p: v.p, x: v.x };
+    });
+    return out;
+  }
+
+  /** 設定：先選對應的 TOTP 帳號，再比照別筆，或到網頁上點選位置 */
   function setup(tab, item) {
     var wrap = document.createElement('div');
     var l = document.createElement('label');
@@ -178,11 +203,37 @@
     wrap.appendChild(l);
     wrap.appendChild(sel);
 
+    var from = samples(item.id), pick = document.createElement('select');
+    pick.id = 'alFrom';
+    pick.className = 'al-select';
+    var pl = document.createElement('label');
+    pl.textContent = '欄位與按鈕的位置';
+    pl.htmlFor = 'alFrom';
+    [ready(item) ? '用這一筆目前的，再到網頁上調整' : '自己到網頁上點選'].concat(from.list.map(function (s) {
+      return '比照「' + (s.item.name || '未命名') + '」（' + (s.tab.title || '未命名') + '）';
+    })).forEach(function (text, i) {
+      var o = document.createElement('option');
+      o.value = i ? String(i - 1) : '';
+      o.textContent = text;
+      pick.appendChild(o);
+    });
+    if (from.list.length) { wrap.appendChild(pl); wrap.appendChild(pick); }
+
     var hint = document.createElement('div');
     hint.className = 'field-hint al-hint';
-    hint.textContent = (locked ? '有 TOTP 卡還鎖著。要選裡面的帳號，先取消、解鎖那張卡再回來。' : '') +
-      '接著會打開這一筆的第一條網址，照登入助手的指示，在網頁上點選帳號欄、密碼欄與登入鈕。';
     wrap.appendChild(hint);
+    var save = null;
+    function explain() {
+      hint.textContent = (locked ? '有 TOTP 卡還鎖著。要選裡面的帳號，先取消、解鎖那張卡再回來。' : '') +
+        (pick.value
+          ? '同一套系統、只有網址不同時用。只抄位置，網址和帳號密碼用這一筆自己的' +
+            (ready(item) ? '；這一筆原本的位置會換掉。' : '。')
+          : '接著會打開這一筆的第一條網址，照登入助手的指示，在網頁上點選帳號欄、密碼欄與登入鈕。' +
+            (from.locked ? '要比照鎖著的卡片裡的網站，先解鎖那張卡。' : ''));
+      if (save) save.textContent = pick.value ? '套用' : '存檔並設定位置';
+    }
+    pick.addEventListener('change', explain);
+    explain();
 
     ui.show({
       title: '自動登入設定：' + (item.name || '未命名'),
@@ -193,17 +244,24 @@
         { text: '存檔並設定位置', cls: 'btn-primary', onClick: function () {
           var now = live(tab.id, item.id);
           if (!now) { Clip.toast('卡片已經鎖定，請先解鎖', true); return; }
+          var s = pick.value ? from.list[+pick.value] : null;
+          var src = s && live(s.tab.id, s.item.id);
+          if (s && !(src && ready(src.item))) { Clip.toast('要比照的那一筆已經鎖定或改掉了，請重新按設定', true); return; }
           var v = sel.value.split('|');
-          now.item.auto = DB.normalizeAuto({
-            totp: sel.value ? { tab: v[0], id: v[1] } : null,
-            f: now.item.auto && now.item.auto.f
-          });
+          var f = src ? copyFields(src.item, now.item) : now.item.auto && now.item.auto.f;
+          now.item.auto = DB.normalizeAuto({ totp: sel.value ? { tab: v[0], id: v[1] } : null, f: f });
           ui.setEntries(now.tab, now.list);
           ui.close();
-          ui.save(now.tab).then(function () { start('setup', now.tab, now.item, null); });
+          ui.save(now.tab).then(function () {
+            if (!src) { start('setup', now.tab, now.item, null); return; }
+            DB.refresh();
+            Clip.toast('已比照「' + (src.item.name || '未命名') + '」，可以直接按登入' +
+              (f.otp && !sel.value ? '。還沒選 TOTP 帳號，驗證碼要自己輸入' : ''));
+          });
         } }
       ]
     });
+    save = document.querySelector('#modalFooter .btn-primary');
   }
 
   /** 登入：卡片解鎖著就直接做。TOTP 卡鎖著時算不出驗證碼，請使用者解鎖那一張，之後就不用再輸入 */
