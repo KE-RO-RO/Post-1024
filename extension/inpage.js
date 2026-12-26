@@ -10,14 +10,19 @@ function pageAct(op, t, val, form) {
   try { list = document.querySelectorAll(t.s); } catch (e) { return null; }
   if (list.length !== 1) return null;
   var el = list[0];
-  /* form = [帳號欄, 密碼欄]：兩格都在就是登入頁。這時驗證碼的位置若指到其中一格，
-     代表真正的驗證碼欄在下一頁、只是位置剛好一樣，不能填，不然會蓋掉密碼 */
+  /* form = { f: [帳號欄, 密碼欄, 圖文驗證輸入欄（有設才有）], look: 登入頁帳號、密碼那兩格的樣子 }。
+     驗證碼在下一頁、位置卻和其中一格相同時，要確定已經換頁才能填，不然會蓋掉那一格。
+     下一頁可能也有一格帳號，所以比的是樣子（名稱、提示文字），不是有沒有這兩格 */
   if (form) {
-    var both = form.map(function (f) {
+    var both = form.f.map(function (f) {
       var hit = document.querySelectorAll(f.s);
       return hit.length === 1 && hit[0].getBoundingClientRect().height > 0 ? hit[0] : null;
     });
-    if (both[0] && both[1] && both.indexOf(el) >= 0) return null;
+    var look = both[0] && both[1] ? JSON.stringify(both.slice(0, 2).map(function (x) {
+      return [x.type, x.name, x.id, x.placeholder].map(function (v) { return String(v || '').replace(/\d+/g, '#'); });
+    })) : '';
+    if (op === 'look') return look;
+    if (look && both.indexOf(el) >= 0 && (!form.look || form.look === look)) return null;
   }
   var r = el.getBoundingClientRect();
   var cs = getComputedStyle(el);

@@ -84,10 +84,11 @@ async function until(fn, ms) {
   }
 }
 
-/** 動作的參數。驗證碼欄多帶帳號欄、密碼欄，用來分辨現在是不是還在登入頁 */
+/** 動作的參數。驗證碼欄多帶登入頁那兩格的樣子，用來分辨換頁了沒。按登入之前 look 是空的，一律當成還沒換 */
+let look = '';
 const argsOf = function (op, k, val) {
   const a = [op, item.f[k], val];
-  if (k === 'otp') a.push([item.f.user, item.f.pass]);
+  if (k === 'otp') a.push({ f: [item.f.user, item.f.pass, item.f.cap].filter(Boolean), look: look });
   return a;
 };
 const see = function (k) { return item.f[k] ? exec(pageAct, argsOf('see', k, '')) : Promise.resolve(null); };
@@ -283,8 +284,11 @@ async function otp() {
   await fill('otp', c.code, '驗證碼欄');
 }
 
+const lookNow = function () { return exec(pageAct, ['look', item.f.user, '', { f: [item.f.user, item.f.pass] }]); };
+
 async function login(again) {
   idle(false);
+  look = '';
   $('main').textContent = '';
   foot();
   status('登入中，請不要關掉這個視窗');
@@ -315,18 +319,25 @@ async function login(again) {
       else second = true;
     }
     step('按登入');
+    const before = second && await lookNow();
     await click('login', '登入鈕');
+    look = before || '';
     if (second) {
       step('等驗證碼頁');
       const next = await until(async function () {
         if (await see('otp')) return 'otp';
         return item.f.logout && (await see('logout') || await see('menu')) ? 'in' : null;    // 這次網站沒有要驗證碼
       }, 20000);
-      if (!next) throw new Error('沒有出現驗證碼欄，帳號密碼或圖文驗證可能不正確');
+      if (!next) {
+        throw new Error(await lookNow() === look
+          ? '還停在登入畫面，帳號密碼或圖文驗證可能不正確，請看網站上顯示什麼原因'
+          : '已經離開登入畫面，但找不到驗證碼欄。請停在驗證碼那一頁，回便籤工具按「設定」，重新點選「兩步驟驗證碼欄」');
+      }
       if (next === 'otp') {
         step('填入驗證碼');
         await otp();
         if (item.f.otpBtn) await click('otpBtn', '下一頁的送出鈕');
+        else status('驗證碼填好了。還沒設定「下一頁的送出鈕」，網站沒有自己送出的話，請到網站上按一下');
       }
     }
 
