@@ -415,13 +415,14 @@ function drawSetup() {
     row.dataset.k = k;
     $('main').appendChild(row);
   });
-  foot(button('儲存', async function () {
+  foot(button('儲存', async function (ev) {
     const lack = ['user', 'pass', 'login'].filter(function (k) { return !item.f[k]; });
     if (lack.length) { status('帳號欄、密碼欄、登入鈕都要設定才能儲存', 'bad'); return; }
     if (item.f.cap && !item.f.img) { status('設了圖文驗證輸入欄，也要點選圖片', 'bad'); return; }
     try {
       await ask({ save: item.f });
-      status('已存回便籤工具。登出鈕可以之後再補設定', 'good');
+      ev.target.textContent = '✓ 已儲存';              // 再改任何一項，重畫後會變回「儲存」
+      status(item.f.logout ? '已儲存，可以關掉這個視窗了' : '已儲存。登出鈕可以之後再補設定', 'good');
     } catch (e) { status(e.message, 'bad'); }
   }, 'main'), button('關閉', function () { window.close(); }));
 }

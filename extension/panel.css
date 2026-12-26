@@ -5,7 +5,9 @@ body {
   font: 14px/1.6 "Microsoft JhengHei UI", "PingFang TC", sans-serif;
 }
 h1 { font-size: 16px; margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
-#status { margin: 0 0 12px; color: #6b655b; white-space: pre-line; }
+/* 訊息與按鈕固定在上下兩端：項目多要捲動時，按了儲存也看得到結果 */
+#top { position: sticky; top: 0; z-index: 1; margin: -16px -16px 0; padding: 16px 16px 10px; background: #f7f5f1; }
+#status { margin: 0; color: #6b655b; white-space: pre-line; }
 #status.bad { color: #a63a2b; }
 #status.good { color: #2f6f43; }
 button {
@@ -15,7 +17,7 @@ button {
 button:hover { border-color: #8a8069; }
 button.main { background: #5d6b52; border-color: #5d6b52; color: #fff; }
 button:focus-visible, input:focus-visible { outline: 2px solid #8a9a7b; outline-offset: 1px; }
-#foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+#foot { display: flex; flex-wrap: wrap; gap: 8px; position: sticky; bottom: 0; margin: 0 -16px -16px; padding: 12px 16px 14px; background: #f7f5f1; }
 .row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #e4dfd5; }
 .row .n { flex: 1; min-width: 0; }
 .row .n small { display: block; color: #857e72; font-size: 12px; line-height: 1.4; }
