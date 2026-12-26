@@ -1555,7 +1555,8 @@
    * 解開「一張」卡片。各卡片獨立：開這張不會連帶開別張。
    * 同時提供「用復原金鑰」與「兩個都忘了」的出路。
    */
-  function openCard(tab, onDone) {
+  /** @param {string} [why] 不是從那張卡片按的時候，先說明為什麼要解鎖它 */
+  function openCard(tab, onDone, why) {
     if (!Vault.available()) {
       showModal({
         title: '這個環境不支援加密',
@@ -1574,6 +1575,12 @@
     if (!tab.vault) { attachCardVault(tab, onDone); return; }
 
     var wrap = document.createElement('div');
+    if (why) {
+      var note = document.createElement('p');
+      note.className = 'dv-p';
+      note.textContent = why;
+      wrap.appendChild(note);
+    }
     var pw = labeledInput(wrap, '主密碼', 'password', '');
 
     var err = document.createElement('div');
@@ -4643,7 +4650,7 @@
       onChange: render
     });
     AutoLogin.setUI({
-      show: showModal, close: closeModal, input: labeledInput,
+      show: showModal, close: closeModal, open: openCard,
       entries: privateEntries, setEntries: setPrivateEntries, save: savePrivate
     });
     RemoteLink.setUI({

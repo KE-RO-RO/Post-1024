@@ -2143,7 +2143,7 @@
         b.addEventListener('click', function (e) { e.stopPropagation(); fn(tab, item); });
         al.appendChild(b);
       };
-      if (AutoLogin.ready(item)) mini('登入', '開啟網站並填入帳號密碼（要主密碼）', AutoLogin.login);
+      if (AutoLogin.ready(item)) mini('登入', '開啟網站並填入帳號密碼', AutoLogin.login);
       if (AutoLogin.canLogout(item)) mini('登出', '到網站分頁按登出', AutoLogin.logout);
       mini('設定', '選對應的 TOTP、設定欄位位置', AutoLogin.setup);
       box.appendChild(al);

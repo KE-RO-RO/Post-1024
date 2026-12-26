@@ -1,10 +1,10 @@
 /* 自動登入（261226b 試作版）
    ------------------------------------------------------------
    網頁不能操作別的網站，所以填帳密、按登入登出由自己做的 Chrome 擴充功能（extension/）代勞。
-   這裡只負責：設定對應的 TOTP、驗主密碼、把當下需要的那一份交給擴充功能。
+   這裡只負責：設定對應的 TOTP、把當下需要的那一份交給擴充功能。
    - 只有加密的連結收藏能用
    - 帳密與驗證碼等擴充功能開口要才給，TOTP 金鑰永遠不給，只給算好的驗證碼
-   - 登入成功就把卡片鎖上 */
+   - 卡片解鎖著就能按登入，不再問主密碼；何時上鎖照卡片自己的規則（261226f） */
 (function () {
   'use strict';
 
@@ -108,7 +108,6 @@
       if (m.type === 'done') {
         if (!m.ok) return;         // 失敗時可以在助手視窗再試一次，先不收
         run.totp = null;
-        if (mode === 'login' && Vault.isCardUnlocked(tabId)) { Vault.lockCard(tabId); DB.refresh(); }
         return;
       }
       if (m.type !== 'ask') return;
@@ -207,55 +206,37 @@
     });
   }
 
-  /** 登入：每次都要主密碼。TOTP 卡只在記憶體打開那一次，不改變它的鎖定狀態 */
+  /** 登入：卡片解鎖著就直接做。TOTP 卡鎖著時算不出驗證碼，請使用者解鎖那一張，之後就不用再輸入 */
   function login(tab, item) {
     if (!runtime() && !RemoteLink.connected()) { showInstall(); return; }
-    var wrap = document.createElement('div');
-    var pw = ui.input(wrap, '主密碼', 'password', '');
-    var err = document.createElement('div');
-    err.className = 'key-err';
-    err.hidden = true;
-    wrap.appendChild(err);
-    var busy = false;
+    var link = item.auto.totp;
+    if (!link) { go(null); return; }
+    var card = DB.findTab(link.tab);
+    if (!card || card.type !== 'totp') { lost(); return; }
+    if (DB.isVaultTab(card) && !Vault.isCardUnlocked(card.id)) {
+      ui.open(card, read, '驗證碼在「' + (card.title || '未命名') + '」，那張卡片還鎖著。解鎖一次就好，之後登入不會再問。');
+      return;
+    }
+    read();
 
-    function fail(text) { busy = false; err.textContent = text; err.hidden = false; pw.select(); }
+    function lost() { Clip.toast('找不到對應的 TOTP 帳號，請按「設定」重選', true); }
 
-    function go() {
-      if (busy) return;
-      if (!pw.value) { fail('請先輸入主密碼'); return; }
-      busy = true;
-      err.hidden = true;
-      Vault.verifyCard(tab.vault, pw.value).then(function () {
-        var link = item.auto.totp;
-        if (!link) return null;
-        var card = DB.findTab(link.tab);
-        if (!card || card.type !== 'totp') throw new Error('totp');
-        return Vault.openOnce(card.vault, card.enc, pw.value).then(function (list) {
-          var hit = (list || []).filter(function (x) { return x && x.id === link.id; })[0];
-          var t = hit && DB.totpNormalizeEntry(hit);
-          if (!t) throw new Error('totp');
-          return t;
-        });
-      }).then(function (t) {
-        var now = live(tab.id, item.id);
-        if (!now) { fail('卡片已經鎖定，請先取消並解鎖'); return; }
-        ui.close();
-        start('login', now.tab, now.item, t);
-      }, function (e) {
-        fail(e && e.message === 'totp' ? '找不到對應的 TOTP 帳號，請按「設定」重選' : '主密碼不正確');
-      });
+    function read() {
+      // 剛解鎖時畫面用的明文可能還沒解回來，所以直接解這一次要用的
+      var now = DB.findTab(link.tab);
+      if (!now) { lost(); return; }
+      (DB.isVaultTab(now) ? Vault.decryptFor(now.id, now.enc) : Promise.resolve(ui.entries(now))).then(function (list) {
+        var hit = (list || []).filter(function (x) { return x && x.id === link.id; })[0];
+        var t = hit && DB.totpNormalizeEntry(hit);
+        if (t) go(t); else lost();
+      }, lost);
     }
 
-    pw.addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
-    ui.show({
-      title: '登入：' + (item.name || '未命名'),
-      body: wrap,
-      noEscape: true,
-      buttons: [
-        { text: '取消', onClick: ui.close },
-        { text: '登入', cls: 'btn-primary', onClick: go }
-      ]
-    });
+    function go(t) {
+      var now = live(tab.id, item.id);
+      if (!now) { Clip.toast('卡片已經鎖定，請先解鎖', true); return; }
+      start('login', now.tab, now.item, t);
+    }
   }
 
   function logout(tab, item) { start('logout', tab, item, null); }

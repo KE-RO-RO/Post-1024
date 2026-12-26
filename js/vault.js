@@ -289,22 +289,6 @@
     );
   }
 
-  /**
-   * 打開一次、把內容交出去就結束（261226b，自動登入算驗證碼用）。
-   * 不寫進 cardKeys、不碰明文快取、不動計時器，所以那張卡片維持原本的鎖定狀態。
-   */
-  function openOnce(tabVault, blob, secret) {
-    if (!subtle) return Promise.reject(new Error('這個環境不支援加密'));
-    if (!tabVault || !blob || !blob.data) return Promise.resolve([]);
-    return unwrapWithPassword(tabVault.pwd, secret).catch(function () {
-      return getMasterKey(secret).then(function (master) {
-        return unwrapWithKey(tabVault.rec, master);
-      });
-    }).then(function (k) {
-      return subtle.decrypt({ name: 'AES-GCM', iv: fromB64(blob.iv) }, k, fromB64(blob.data));
-    }).then(function (buf) { return JSON.parse(fromUtf8(buf)); });
-  }
-
   function isCardUnlocked(tabId) { return !!cardKeys[tabId]; }
 
   function lockCard(tabId) {
@@ -457,7 +441,6 @@
     createCard: createCard,
     unlockCard: unlockCard,
     verifyCard: verifyCard,
-    openOnce: openOnce,
     verifyPassword: verifyPassword,
     verifyRecovery: verifyRecovery,
     isCardUnlocked: isCardUnlocked,
