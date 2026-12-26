@@ -91,7 +91,8 @@
     var remote = RemoteLink.connected();
     var port = remote ? RemoteLink.open() : connect();
     if (!port) { showInstall(); return; }
-    if (remote) Clip.toast('已送到另一個設定檔');
+    var who = '「' + (item.name || '未命名') + '」';
+    if (remote) Clip.toast(who + '已送到另一個設定檔');
     var run = current = { port: port, totp: totp };
     var tabId = tab.id, itemId = item.id;
 
@@ -104,8 +105,9 @@
 
     port.onMessage.addListener(function (m) {
       if (!m) return;
-      if (m.type === 'busy') { Clip.toast((remote ? '另一個設定檔的' : '') + '登入助手視窗還開著，先處理完或關掉它', true); return; }
+      if (m.type === 'busy') { Clip.toast((remote ? '另一個設定檔的' : '') + '登入助手還在忙上一個，' + who + '這次沒有執行。等它完成再按', true); return; }
       if (m.type === 'done') {
+        if (m.text) Clip.toast(who + String(m.text).split('\n')[0], !m.ok);
         if (!m.ok) return;         // 失敗時可以在助手視窗再試一次，先不收
         run.totp = null;
         return;
