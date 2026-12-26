@@ -159,7 +159,30 @@
       note: typeof x.note === 'string' ? x.note : ''
     };
     if (x.off === true) out.off = true;
+    var auto = normalizeAuto(x.auto);
+    if (auto) out.auto = auto;
     return out;
+  }
+
+  /* 自動登入的設定（261226b 試作）：對應哪個 TOTP 帳號（只記 id，不複製金鑰）、
+     網頁上各個欄位與按鈕的位置。只收認得的欄位；全空就回 null，不佔資料 */
+  var AUTO_FIELDS = ['user', 'pass', 'cap', 'img', 'fresh', 'otp', 'login', 'otpBtn', 'menu', 'logout', 'sure'];
+
+  function normalizeAuto(a) {
+    if (!a || typeof a !== 'object') return null;
+    var out = { totp: null, f: {} };
+    var t = a.totp;
+    if (t && typeof t.tab === 'string' && typeof t.id === 'string' && t.tab && t.id) {
+      out.totp = { tab: t.tab, id: t.id };
+    }
+    AUTO_FIELDS.forEach(function (k) {
+      var v = a.f && a.f[k];
+      if (!v || typeof v.s !== 'string' || !v.s || v.s.length > 1000) return;
+      if (typeof v.o !== 'string' || !/^https?:\/\/[^\/]+$/i.test(v.o)) return;
+      out.f[k] = { s: v.s, o: v.o, p: typeof v.p === 'string' ? v.p : '',
+                   x: typeof v.x === 'string' ? v.x.slice(0, 40) : '' };
+    });
+    return out.totp || Object.keys(out.f).length ? out : null;
   }
 
   function normalizeLinkEntries(list) {
@@ -3183,6 +3206,8 @@
             return x;
           });
         }
+        // 自動登入的設定只對自己有用，也會透露登入畫面長什麼樣：一律不給出去（261226b）
+        if (c.type === 'private') (c.entries || []).forEach(function (e) { if (e) delete e.auto; });
         return c;
       })
     };
@@ -3384,6 +3409,7 @@
     MENU_KEYS: MENU_KEYS.slice(),
     moveType: moveType,
     normalizeLinkEntry: normalizeLinkEntry,
+    normalizeAuto: normalizeAuto,
     normalizeLinkEntries: normalizeLinkEntries,
     buildOpenLink: buildOpenLink,
     parseOpenLink: parseOpenLink,

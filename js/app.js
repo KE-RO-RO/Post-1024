@@ -2043,7 +2043,8 @@
         pass: pass.value,
         note: note.value.trim(),
         // 新增的一筆預設不勾（261003b，使用者 10/03）：要開的時候再自己勾
-        off: isNew ? true : item.off === true
+        off: isNew ? true : item.off === true,
+        auto: isNew ? null : item.auto      // 自動登入的設定不在這個彈窗改，原樣帶著
       });
       if (!payload.name && !payload.urls.length && !payload.user && !payload.pass && !payload.note) {
         Clip.toast('什麼都還沒填', true);
@@ -4320,7 +4321,9 @@
      '「複製開啟連結」貼到另一個瀏覽器設定檔的網址列，就會開出勾選的網址（那邊不用登入）',
      '一筆可以放好幾條網址，每條可以寫備註；一次開很多分頁可能被瀏覽器擋，⋯ 選單有解法；' +
      '可以從 ⋯ 選單加上密碼保護：加密的卡片標題旁有小鎖頭，要主密碼才打得開、解開 10 分鐘自動鎖定、' +
-     '鎖著時搜尋不到、刪除要先輸入主密碼；<b>主密碼忘了只能用復原金鑰</b>（建立時給的那串，請抄下來）'],
+     '鎖著時搜尋不到、刪除要先輸入主密碼；<b>主密碼忘了只能用復原金鑰</b>（建立時給的那串，請抄下來）；' +
+     '<b>自動登入（試作）</b>：加密的卡片，填了網址、帳號、密碼的那一筆，展開後最下面有「設定／登入／登出」。' +
+     '要先裝登入助手這個擴充功能；圖文驗證由你看圖輸入；失敗就停，不會自動重試'],
     ['TOTP', '跟手機 Authenticator 一樣的 6 位數',
      '貼金鑰、貼 otpauth 連結或貼 QR 截圖加帳號；點數字就複製；帳號兩個以上時上面有搜尋框，' +
      '打幾個字按 Enter 就複製第一個（小視窗裡也能用）',
@@ -4616,6 +4619,10 @@
       unlockedToast: unlockedToast,
       textMatch: textMatch,
       onChange: render
+    });
+    AutoLogin.setUI({
+      show: showModal, close: closeModal, input: labeledInput,
+      entries: privateEntries, setEntries: setPrivateEntries, save: savePrivate
     });
     DB.onChange(render);
 

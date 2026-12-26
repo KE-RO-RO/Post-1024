@@ -2019,7 +2019,7 @@
 
       row.appendChild(head);
 
-      if (open) row.appendChild(linkDetails(item));
+      if (open) row.appendChild(linkDetails(item, tab));
       body.appendChild(row);
     });
 
@@ -2040,7 +2040,7 @@
   }
 
   /** 展開之後的內容：每條網址（備註、開啟、複製）、帳號、密碼、備忘 */
-  function linkDetails(item) {
+  function linkDetails(item, tab) {
     var box = document.createElement('div');
     box.className = 'lk-detail';
     var urls = item.urls || [];
@@ -2125,6 +2125,28 @@
         Clip.copy(item.note, e.currentTarget, '備忘');
       }, 'pip-ok'));
       box.appendChild(memo);
+    }
+
+    /* 自動登入（261226b 試作）。小視窗是唯讀的，不放：主密碼的彈窗會開在主視窗 */
+    if (!RO && window.AutoLogin && AutoLogin.canUse(tab, item)) {
+      var al = document.createElement('div');
+      al.className = 'pv-field al-row';
+      var at = document.createElement('span');
+      at.className = 'pv-label al-label';
+      at.textContent = '自動登入';
+      al.appendChild(at);
+      var mini = function (text, title, fn) {
+        var b = document.createElement('button');
+        b.className = 'link-mini';
+        b.textContent = text;
+        b.title = title;
+        b.addEventListener('click', function (e) { e.stopPropagation(); fn(tab, item); });
+        al.appendChild(b);
+      };
+      if (AutoLogin.ready(item)) mini('登入', '開啟網站並填入帳號密碼（要主密碼）', AutoLogin.login);
+      if (AutoLogin.canLogout(item)) mini('登出', '到網站分頁按登出', AutoLogin.logout);
+      mini('設定', '選對應的 TOTP、設定欄位位置', AutoLogin.setup);
+      box.appendChild(al);
     }
 
     return box;
