@@ -2888,6 +2888,14 @@ textarea,
 
 /* 自動登入（261226b 試作） */
 .al-row { flex-wrap: wrap; }
+.al-list { max-height: 50vh; overflow-y: auto; }
+.al-item { display: flex; gap: 8px; padding: 6px 2px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.al-item:last-child { border-bottom: 0; }
+.al-mark { flex: 0 0 16px; text-align: center; color: var(--text-dim); }
+.al-item.ok .al-mark { color: var(--ok); }
+.al-item.fail .al-mark, .al-item.fail small, .al-item.unsure .al-mark { color: var(--danger-text); }
+.al-item.now { font-weight: 500; }
+.al-item.now .al-mark { color: var(--accent); }
 .pv-label.al-label { flex: 0 0 auto; margin-right: 4px; }
 .al-select {
   width: 100%; padding: 7px 10px; margin-bottom: 12px;
