@@ -314,9 +314,11 @@
          跟 ⦿「鎖定」分成兩顆——一個是暫時不給旁人看，一個是真的鎖上要密碼（11.1）。
          以前是小視窗一失焦就自動遮，但他一直要在別的視窗輸入驗證碼，改成手動 */
       if (tab.type === 'totp') {
+        // 卡片不在畫面上時沒有計時器，所以每次畫出來都先看是不是已經超過時間（261226a）
+        tpCheckHide(tab.id, Date.now());
         var hid = !!tpHidden[tab.id];
         head.appendChild(svgIconBtn(hid ? EYE_OFF_SVG : EYE_SVG, hid ? '顯示' : '隱藏', function () {
-          if (tpHidden[tab.id]) delete tpHidden[tab.id];
+          if (tpHidden[tab.id]) tpShow(tab.id);
           else tpHidden[tab.id] = true;
           /* 只重畫（主視窗與小視窗都跟著重畫）。遮住數字不是修改資料，
              用 touch() 會被雲端同步當成有變更、多傳一次（v4.31，同 DB.refresh 的理由） */
@@ -2734,7 +2736,33 @@
        （11.28），而且只改文字與圓環，不重畫卡片（11.20）
      ============================================================ */
 
-  var tpHidden = {};       // 按眼睛遮起來的卡片（只在記憶體；鎖上時清掉）
+  var tpHidden = {};       // 遮起來的卡片：按眼睛、或超過時間自動遮（只在記憶體；鎖上時清掉）
+  /* 自動隱藏（261226a，使用者 12/26 要的）：數字露出來之後，5 分鐘沒有複製就自動遮起來。
+     只是「隱藏」不是「鎖定」：點數字或按眼睛就回來，不用密碼。
+     每次重新顯示、每次複製都重新計時；主視窗與小視窗共用同一個時間。 */
+  var TP_HIDE_MS = 5 * 60 * 1000;
+  var tpShownAt = {};      // 各卡片最後一次顯示或複製的時間（只在記憶體；鎖上時清掉）
+
+  /** 時間到了就記成遮住。回傳這次有沒有從「看得到」變成「遮住」 */
+  function tpCheckHide(tabId, now) {
+    if (tpHidden[tabId]) return false;
+    if (!tpShownAt[tabId]) { tpShownAt[tabId] = now; return false; }
+    if (now - tpShownAt[tabId] < TP_HIDE_MS) return false;
+    tpHidden[tabId] = true;
+    return true;
+  }
+
+  function tpShow(tabId) {
+    delete tpHidden[tabId];
+    tpShownAt[tabId] = Date.now();
+  }
+
+  function tpPaintEye(btn, hid) {
+    btn.innerHTML = hid ? EYE_OFF_SVG : EYE_SVG;
+    btn.title = hid ? '顯示' : '隱藏';
+    btn.classList.toggle('on', hid);
+  }
+
   var tpLive = [];         // 畫面上正在跑的列：{ tabId, entry, row, codeEl, ringEl }
   /* 帳號多的時候卡片最多露出幾筆，其餘在清單裡捲動（9/27 使用者要求）。
      主畫面才限制；置頂小視窗本身就是一個可以拉大縮小的視窗，
@@ -2888,7 +2916,18 @@
     // 小視窗開了或關了：換到該用的視窗上跑
     if (tpHostWin() !== tpTimerWin) tpRehost();
     var now = Date.now();
-    tpLive.forEach(function (l) { tpPaint(l, now); });
+    var justHid = {};
+    tpLive.forEach(function (l) { if (tpCheckHide(l.tabId, now)) justHid[l.tabId] = true; });
+    tpLive.forEach(function (l) {
+      tpPaint(l, now);
+      /* 剛自動遮住：眼睛圖示與底下提示就地改，不整頁重畫——
+         使用者可能正在別張卡片打字，重畫會打斷（11.20） */
+      if (!justHid[l.tabId]) return;
+      var card = l.row.closest('.card');
+      var eye = card && card.querySelector('.tp-eye');
+      if (eye) tpPaintEye(eye, true);
+      if (l.syncTip) l.syncTip();
+    });
   }
 
   /* 畫完這一輪才決定放哪個視窗：列是先建好、整塊接到小視窗之後才知道屬於誰。
@@ -2914,6 +2953,7 @@
     if (!Vault.isCardUnlocked(tab.id)) {
       renderLocked(tab, body, ctx);
       delete tpHidden[tab.id];   // 解鎖之後從「看得到」開始
+      delete tpShownAt[tab.id];  // 5 分鐘也從解鎖之後重新算
       return;
     }
 
@@ -3045,15 +3085,17 @@
       row.appendChild(acts);
 
       var live = { tabId: tab.id, entry: entry, row: row, codeEl: code,
-                   ringEl: ringWrap.querySelector('.tp-ring') };
+                   ringEl: ringWrap.querySelector('.tp-ring'),
+                   syncTip: function () { applyFilter(); } };
       code.addEventListener('click', function (e) {
         e.stopPropagation();
         // 遮起來的時候，點數字是「再露出來」，不是複製（跟按眼睛一樣）
         if (tpHidden[tab.id]) {
-          delete tpHidden[tab.id];
+          tpShow(tab.id);
           DB.refresh();     // 露出數字只是重畫，不是修改
           return;
         }
+        tpShownAt[tab.id] = Date.now();   // 還在用：自動隱藏重新計時
         if (live.code) Clip.copy(live.code, code, entry.name || '驗證碼');
       });
 
