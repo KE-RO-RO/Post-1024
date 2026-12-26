@@ -3038,6 +3038,15 @@
     }
 
     p.appendChild(row);
+
+    var row2 = document.createElement('div');
+    row2.className = 'sy-row sy-row2';
+    var linkBtn = document.createElement('button');
+    linkBtn.textContent = RemoteLink.connected() ? '✓ 已連到另一個設定檔' : '連到另一個設定檔';
+    linkBtn.title = '便籤留在這裡，自動登入的網站開在另一個設定檔';
+    linkBtn.addEventListener('click', function () { p.hidden = true; RemoteLink.dialog(); });
+    row2.appendChild(linkBtn);
+    p.appendChild(row2);
     p.hidden = false;
   }
 
@@ -4328,7 +4337,9 @@
      '可以從 ⋯ 選單加上密碼保護：加密的卡片標題旁有小鎖頭，要主密碼才打得開、解開 10 分鐘自動鎖定、' +
      '鎖著時搜尋不到、刪除要先輸入主密碼；<b>主密碼忘了只能用復原金鑰</b>（建立時給的那串，請抄下來）；' +
      '<b>自動登入（試作）</b>：加密的卡片，填了網址、帳號、密碼的那一筆，展開後最下面有「設定／登入／登出」。' +
-     '要先裝登入助手這個擴充功能；圖文驗證由你看圖輸入；失敗就停，不會自動重試'],
+     '要先裝登入助手這個擴充功能；圖文驗證由你看圖輸入；失敗就停，不會自動重試。' +
+     '<b>網站要開在另一個 Chrome 設定檔</b>：點雲朵 →「連到另一個設定檔」，照步驟配對；' +
+     '那一邊不用登入，助手裝在那一邊；任何一邊關掉或重新整理就要重新配對'],
     ['TOTP', '跟手機 Authenticator 一樣的 6 位數',
      '貼金鑰、貼 otpauth 連結或貼 QR 截圖加帳號；點數字就複製；帳號兩個以上時上面有搜尋框，' +
      '打幾個字按 Enter 就複製第一個（小視窗裡也能用）',
@@ -4604,10 +4615,12 @@
     var openList = DB.parseOpenLink(location.hash);
     /* 同一個分頁貼上新的開啟連結時，瀏覽器只換 # 後面、不會重新載入，
        這一頁就不會有反應。偵測到就自己重新載入一次 */
+    var offer = RemoteLink.parse(location.hash);     // 接收頁（js/link.js），一樣不載入、不登入
     window.addEventListener('hashchange', function () {
-      if (DB.parseOpenLink(location.hash)) location.reload();
+      if (DB.parseOpenLink(location.hash) || RemoteLink.parse(location.hash)) location.reload();
     });
     if (openList) { runOpener(openList); return; }
+    if (offer) { RemoteLink.runReceiver(offer); return; }
 
     DB.load();
     // 存不進去的時候要講出來，不能只印在主控台
@@ -4632,6 +4645,10 @@
     AutoLogin.setUI({
       show: showModal, close: closeModal, input: labeledInput,
       entries: privateEntries, setEntries: setPrivateEntries, save: savePrivate
+    });
+    RemoteLink.setUI({
+      show: showModal, close: closeModal, input: labeledInput,
+      changed: function () { if (!$('syncPanel').hidden) openSyncPanel(); }
     });
     DB.onChange(render);
 
