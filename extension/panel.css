@@ -1,0 +1,33 @@
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 16px; background: #f7f5f1; color: #33302b;
+  font: 14px/1.6 "Microsoft JhengHei UI", "PingFang TC", sans-serif;
+}
+h1 { font-size: 16px; margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
+#status { margin: 0 0 12px; color: #6b655b; white-space: pre-line; }
+#status.bad { color: #a63a2b; }
+#status.good { color: #2f6f43; }
+button {
+  font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 6px; cursor: pointer;
+  border: 1px solid #c9c2b5; background: #fff; color: inherit;
+}
+button:hover { border-color: #8a8069; }
+button.main { background: #5d6b52; border-color: #5d6b52; color: #fff; }
+button:focus-visible, input:focus-visible { outline: 2px solid #8a9a7b; outline-offset: 1px; }
+#foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #e4dfd5; }
+.row .n { flex: 1; min-width: 0; }
+.row .n small { display: block; color: #857e72; font-size: 12px; line-height: 1.4; }
+.row .s { font-size: 12px; color: #857e72; white-space: nowrap; }
+.row .s.ok { color: #2f6f43; }
+.row.on { background: #fbeedd; }
+.step { padding: 4px 0; color: #857e72; }
+.step.ok { color: #2f6f43; }
+.step.now { color: #33302b; font-weight: 600; }
+.step.bad { color: #a63a2b; }
+.cap { margin: 12px 0; padding: 12px; background: #fff; border: 1px solid #e4dfd5; border-radius: 8px; }
+.cap img { display: block; width: 100%; max-height: 130px; object-fit: contain; margin-bottom: 10px; }
+.cap input { width: 100%; font: inherit; font-size: 18px; padding: 7px 10px; border: 1px solid #c9c2b5; border-radius: 6px; }
+.cap label { display: block; font-size: 12px; color: #6b655b; margin-bottom: 4px; }
+.cap .bar { display: flex; gap: 8px; margin-top: 10px; }
