@@ -333,7 +333,8 @@ async function logout() {
       return;
     }
     if (!at) throw new Error('找不到登出鈕，請自己到網站分頁登出');
-    if (item.f.menu) {
+    // 選單本來就開著時不要再點，會把它關起來
+    if (item.f.menu && !await see('logout')) {
       step('打開選單');
       await click('menu', '選單');
       await until(function () { return see('logout'); }, 3000);
