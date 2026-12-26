@@ -88,7 +88,8 @@
 
   /**
    * @param {Object|null} totp 這一次要用的 TOTP 帳號（只留在記憶體，成功或關掉就丟）
-   * @param {Object} [job] 一鍵登入／登出的其中一筆 { remote, no, of, end(kind, text) }。
+   * @param {Object} [job] 一鍵登入／登出的其中一筆 { remote, no, of, all, end(kind, text) }。
+   *   all：這一筆和後面每一筆的網站（只有網址的主機），助手一次問完允不允許。
    *   kind：ok 成功、unsure 不能確定、fail 失敗；halt 做到一半要整批停、none 還沒做就要整批停
    */
   function start(mode, tab, item, totp, job) {
@@ -112,6 +113,7 @@
         if (told) return;
         if (err || why === 'none') tell('none', '找不到登入助手');
         else if (remote && !RemoteLink.connected()) tell('halt', '做到一半連線斷了，請看一眼網站');
+        else if (run.asking) tell('none', '還沒允許網站，助手視窗就關掉了');
         else tell('halt', '助手視窗被關掉，做到一半，請看一眼網站');
         return;
       }
@@ -122,7 +124,9 @@
       if (!m) return;
       if (m.type === 'busy' && job) { tell('none', '登入助手還在忙別的，處理完或關掉它的視窗再做'); return; }
       if (m.type === 'busy') { Clip.toast((remote ? '另一個設定檔的' : '') + '登入助手還在忙上一個，' + who + '這次沒有執行。等它完成再按', true); return; }
+      if (m.type === 'allow') { run.asking = !!m.on; return; }
       if (m.type === 'done') {
+        if (m.none && job) { tell('none', String(m.text || '')); return; }
         if (m.ok) run.totp = null;         // 失敗時可以在助手視窗再試一次，先不收
         if (job) { tell(m.unsure ? 'unsure' : m.ok ? 'ok' : 'fail', String(m.text || '').split('\n')[0]); return; }
         if (m.text) Clip.toast(who + String(m.text).split('\n')[0], !m.ok);
@@ -159,7 +163,8 @@
 
     port.postMessage({ type: 'start', mode: mode, item: {
       id: itemId, name: item.name, url: item.urls[0].url,
-      f: (item.auto && item.auto.f) || {}, hasOtp: !!totp, no: job ? job.no : 0, of: job ? job.of : 0
+      f: (item.auto && item.auto.f) || {}, hasOtp: !!totp, no: job ? job.no : 0, of: job ? job.of : 0,
+      all: job ? job.all : null
     } });
     return run;
   }
@@ -396,7 +401,8 @@
         if (!b.stop) { b.stop = true; stopBtn.textContent = '不等了，馬上停'; draw(); return; }
         var r = jobs[b.at];
         if (b.run) try { b.run.port.disconnect(); } catch (e) { /* 已經斷了 */ }
-        r.end('halt', '做到一半停下來，請看一眼網站');
+        if (b.run && b.run.asking) r.end('none', '還沒允許網站就停了');
+        else r.end('halt', '做到一半停下來，請看一眼網站');
       }
 
       next();
@@ -426,7 +432,21 @@
         var now = live(tab.id, r.id);
         if (!now) { r.end('fail', '這一筆已經不在卡片裡'); return; }
         if (mode === 'login' && r.link && !r.totp) { r.end('fail', '找不到對應的 TOTP 帳號，請按「設定」重選'); return; }
-        b.run = start(mode, now.tab, now.item, r.totp, { remote: remote, no: b.at + 1, of: jobs.length, end: r.end });
+        b.run = start(mode, now.tab, now.item, r.totp, {
+          remote: remote, no: b.at + 1, of: jobs.length, all: sites(jobs.slice(b.at)), end: r.end });
+      }
+
+      /** 這幾筆會用到的網站，只有「https://主機」，不含路徑 */
+      function sites(list) {
+        var out = [];
+        list.forEach(function (r) {
+          var x = (live(tab.id, r.id) || {}).item;
+          if (!x) return;
+          [x.urls[0].url].concat(Object.keys(x.auto.f).map(function (k) { return x.auto.f[k].o; })).forEach(function (s) {
+            try { var o = new URL(s).origin; if (out.indexOf(o) < 0) out.push(o); } catch (e) { /* 網址寫壞的，輪到那一筆再說 */ }
+          });
+        });
+        return out;
       }
 
       function count(k) { return rows.filter(function (r) { return r.kind === k; }).length; }
