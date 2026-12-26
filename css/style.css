@@ -2885,3 +2885,13 @@ textarea,
   margin-left: 18px;
   padding-right: 60px;
 }
+
+/* 自動登入（261226b 試作） */
+.al-row { flex-wrap: wrap; }
+.pv-label.al-label { flex: 0 0 auto; margin-right: 4px; }
+.al-select {
+  width: 100%; padding: 7px 10px; margin-bottom: 12px;
+  background: var(--field-bg); color: var(--text); font: inherit;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+#modalBody .al-hint { margin-top: 0; }
