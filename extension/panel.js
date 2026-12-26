@@ -8,7 +8,7 @@ const sleep = function (ms) { return new Promise(function (ok) { setTimeout(ok, 
 
 const FIELDS = [
   ['user', 'input', '帳號欄', ''],
-  ['pass', 'input', '密碼欄', ''],
+  ['pass', 'input', '密碼欄', '只設登出時也建議點選，用來確認真的登出了'],
   ['cap', 'input', '圖文驗證輸入欄', '沒有圖文驗證就不用設'],
   ['img', 'image', '圖文驗證的圖片', '沒有就不用設'],
   ['fresh', 'button', '換一張圖片的按鈕', '沒設時改點圖片本身'],
@@ -410,7 +410,7 @@ async function logout() {
       endFoot(false);
       return;
     }
-    if (!at) throw new Error('找不到登出鈕，請自己到網站分頁登出');
+    if (!at) throw new Error(item.f.pass ? '找不到登出鈕，請自己到網站分頁登出' : '找不到登出鈕，可能本來就沒有登入，請自己看一眼網站分頁');
     // 選單本來就開著時不要再點，會把它關起來
     if (item.f.menu && !await see('logout')) {
       step('打開選單');
@@ -423,6 +423,19 @@ async function logout() {
       step('按確定');
       if (!await until(function () { return see('sure'); }, 6000)) throw new Error('沒有出現「確定登出」鈕');
       await click('sure', '「確定登出」鈕', true);
+    }
+    if (!item.f.pass) {
+      // 沒有密碼欄可以認登入畫面，只能看登出鈕是不是不見了，所以一律算不能確定
+      step('確認登出鈕不見了');
+      let gone = 0;
+      const out = await until(async function () {
+        gone = await loaded() && !await see(item.f.menu ? 'menu' : 'logout') ? gone || Date.now() : 0;
+        return gone && Date.now() - gone >= 1600;
+      }, 15000);
+      finish(!!out, out ? '按了登出，登出鈕也不見了。沒有設定密碼欄，不能確定有沒有成功，請看一眼網站分頁'
+        : '按了登出，但登出鈕還在，請自己看一眼網站分頁', !!out);
+      endFoot(!out);
+      return;
     }
     step('確認回到登入畫面');
     if (!await until(function () { return see('pass'); }, 15000)) {
@@ -507,14 +520,20 @@ function drawSetup() {
     $('main').appendChild(row);
   });
   foot(button('儲存', async function (ev) {
-    const lack = ['user', 'pass', 'login'].filter(function (k) { return !item.f[k]; });
-    if (lack.length) { status('帳號欄、密碼欄、登入鈕都要設定才能儲存', 'bad'); return; }
-    if (item.f.cap && !item.f.img) { status('設了圖文驗證輸入欄，也要點選圖片', 'bad'); return; }
+    // 登入和登出各自獨立，設好其中一邊就能儲存
+    const f = item.f, canIn = f.user && f.pass && f.login;
+    if (!canIn && !f.logout) { status('要登入：帳號欄、密碼欄、登入鈕都要設定。\n只要登出：設定登出鈕就可以', 'bad'); return; }
+    if (canIn && item.f.cap && !item.f.img) { status('設了圖文驗證輸入欄，也要點選圖片', 'bad'); return; }
     try {
       await ask({ save: item.f });
       idle(true);
       ev.target.textContent = '✓ 已儲存';              // 再改任何一項，重畫後會變回「儲存」
-      status(item.f.logout ? '已儲存，可以關掉這個視窗了' : '已儲存。登出鈕可以之後再補設定', 'good');
+      const more = [];
+      if (canIn && item.hasCred === false) more.push('便籤裡還沒填帳號密碼，填好才能登入');
+      if (!canIn && (f.user || f.login)) more.push('登入的位置還沒設完，要登入的話請補齊');
+      if (f.logout && !f.pass) more.push('沒有點選密碼欄，登出後不能確定有沒有成功，要自己看一眼');
+      status((!canIn ? '已儲存，只設定了登出' : f.logout ? '已儲存，可以關掉這個視窗了' : '已儲存，只設定了登入。登出鈕可以之後再補設定') +
+        more.map(function (x) { return '\n' + x; }).join(''), 'good');
     } catch (e) { status(e.message, 'bad'); }
   }, 'main'), button('關閉', function () { window.close(); }));
 }
@@ -522,7 +541,7 @@ function drawSetup() {
 async function setup() {
   if (!await reuseTab()) await openTab(item.url);
   drawSetup();
-  status('網頁已經打開。先設定登入畫面的位置；登出鈕要自己登入一次之後再點選');
+  status('網頁已經打開。登入和登出可以只設其中一邊。登出鈕要自己先登入，看得到之後再點選');
 }
 
 /* ---------- 開始 ---------- */
