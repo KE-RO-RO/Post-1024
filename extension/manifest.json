@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "便籤登入助手（試作版）",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "配合便籤工具，在你自己指定的網站填入帳號密碼、登入與登出。不儲存任何帳號密碼。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzhn6hdqLluDb5tSVgK2OggSrrXDEXyvh+dlnDo/2ZPjWSt3N4aeJvmzboWcj/LK8Rqn9mmpT7nRxV4ecn39lrV6JIOJ+p6csyxSB1QTAaJrxxmOLjiqC6NbHH3TJl1A/ZPNhUABG52rREb7mdL71a9oyRnq8gR9p/P3aFmY45ssAtNZFYclqrt1ZgSMKph9hFJomHgY0qRiX28n/tkWC7LcULKVEsVjxY1MSoJiKVMlLc4Rq6ftokLi3uxXucgw6PN/HTacrj19rKfjDSxODhHCKxK9mb4U6J86j7BazRQq34ago/136rJDdCGnPZ8oWXD3q+I6JwoYhh/5R2iNgGQIDAQAB",
   "minimum_chrome_version": "116",

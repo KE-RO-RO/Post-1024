@@ -21,7 +21,7 @@ const FIELDS = [
 ];
 
 let port = null, item = null, mode = '', pageWindow = 0;
-let tabId = 0, closed = false;
+let tabId = 0, closed = false, over = false;    // over：這一件已經有結果
 const waiting = {};
 let seq = 0;
 
@@ -38,6 +38,7 @@ function ask(what) {
 
 /** 告訴背景程式這個視窗能不能被下一個指令換掉：有結果了、或位置都存好了才可以 */
 function idle(on) {
+  over = on;
   if (!closed) port.postMessage({ type: 'idle', on: on });
 }
 
@@ -80,7 +81,7 @@ async function until(fn, ms) {
     const v = await fn();
     if (v) return v;
     if (Date.now() > end) return null;
-    await sleep(400);
+    await sleep(150);
   }
 }
 
@@ -138,13 +139,13 @@ async function allow() {
 }
 
 /** 把助手視窗叫到最上層。開網站分頁時瀏覽器會把那個視窗叫到前面，助手就被蓋住了。
-    系統有時不讓視窗自己搶到前面，那就縮小再還原一次 */
-async function raise() {
+    系統有時不讓視窗自己搶到前面，那就縮小再還原一次；畫面會閃一下，所以只在要人操作時（must）才這樣做 */
+async function raise(must) {
   try {
     const id = (await chrome.windows.getCurrent()).id;
     await chrome.windows.update(id, { focused: true });
-    await sleep(300);
-    if (document.hasFocus()) return;
+    if (!must) return;
+    for (let i = 0; i < 6; i++) { await sleep(100); if (document.hasFocus()) return; }
     await chrome.windows.update(id, { state: 'minimized' });
     await chrome.windows.update(id, { state: 'normal', focused: true });
   } catch (e) { /* 視窗剛好關了 */ }
@@ -193,20 +194,25 @@ function step(text) {
   stepEl.className = 'step now';
   stepEl.textContent = '… ' + text;
   stepEl.dataset.t = text;
+  stepEl.dataset.at = Date.now();
   $('main').appendChild(stepEl);
 }
 function stepDone(bad) {
   if (!stepEl) return;
   stepEl.className = 'step ' + (bad ? 'bad' : 'ok');
-  stepEl.textContent = (bad ? '✕ ' : '✓ ') + stepEl.dataset.t;
+  // 寫出每一步花多久，慢的時候看得出是哪一步
+  const sec = (Date.now() - stepEl.dataset.at) / 1000;
+  stepEl.textContent = (bad ? '✕ ' : '✓ ') + stepEl.dataset.t + (sec >= 1 ? '（' + sec.toFixed(1) + ' 秒）' : '');
   stepEl = null;
 }
 
-function finish(ok, text) {
+/** unsure：做完了，但不能確定結果（便籤那一邊的一鍵登入／登出會另外列出） */
+function finish(ok, text, unsure) {
   stepDone(!ok);
   status(text, ok ? 'good' : 'bad');
-  if (!ok) raise();
-  if (!closed) port.postMessage({ type: 'done', mode: mode, ok: ok, text: text });
+  if (!ok) raise(true);
+  if (item.of > 1 && item.no === item.of) $('status').textContent += '\n整批做完了，結果在便籤工具';
+  if (!closed) port.postMessage({ type: 'done', mode: mode, ok: ok, text: text, unsure: !!unsure });
   idle(true);
 }
 
@@ -252,7 +258,7 @@ async function captcha() {
   }
 
   let cur = await show('');
-  raise();                                            // 要人輸入了
+  raise(true);                                        // 要人輸入了
   const typed = await new Promise(function (ok, no) {
     input.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter' || e.isComposing) return;
@@ -266,6 +272,7 @@ async function captcha() {
         cur = await show(cur);
       }));
     }
+    if (item.of > 1) bar.appendChild(button('跳過這個', function () { no(new Error('你按了跳過，沒有登入')); }));
     captcha.abort = no;
   });
   captcha.abort = null;
@@ -276,7 +283,7 @@ async function captcha() {
 async function otp() {
   let c = await ask('code');
   if (c.left <= 5) {
-    status('驗證碼快過期，等下一組…');
+    status('驗證碼快過期，等下一組，約 ' + (c.left + 1) + ' 秒…');
     await sleep((c.left + 1) * 1000);
     c = await ask('code');
     status('登入中，請不要關掉這個視窗');
@@ -296,7 +303,7 @@ async function login(again) {
     step('開啟網頁');
     if (again) await chrome.tabs.update(tabId, { url: item.url, active: true });
     else await openTab(item.url);
-    await sleep(500);
+    await sleep(again ? 500 : 100);                   // 重新載入時，等舊的那一頁離開
     const at = await until(async function () {
       if (await see('pass')) return 'form';
       if (await loaded() && item.f.logout && (await see('logout') || await see('menu'))) return 'in';
@@ -342,15 +349,15 @@ async function login(again) {
     }
 
     step('確認登入結果');
-    let gone = 0;
+    let gone = 0;                                     // 從什麼時候起看不到登入畫面
     const res = await until(async function () {
       if (item.f.logout && (await see('logout') || await see('menu'))) return 'sure';
       // 驗證碼錯了被退回登入頁，也不算離開
-      gone = await loaded() && !await see('pass') && !(second && await see('otp')) ? gone + 1 : 0;
-      return gone >= (item.f.logout ? 12 : 4) ? 'maybe' : null;
+      gone = await loaded() && !await see('pass') && !(second && await see('otp')) ? gone || Date.now() : 0;
+      return gone && Date.now() - gone >= (item.f.logout ? 4800 : 1600) ? 'maybe' : null;
     }, 20000);
     if (!res) throw new Error('還停在登入畫面，請看網站上顯示什麼原因');
-    finish(true, res === 'sure' ? '已登入' : '登入畫面已經離開，但還不能確定有沒有成功，請看一眼網站分頁');
+    finish(true, res === 'sure' ? '已登入' : '登入畫面已經離開，但還不能確定有沒有成功，請看一眼網站分頁', res !== 'sure');
     if (res === 'sure') bye(); else endFoot(false);
   } catch (e) {
     captcha.abort = null;
@@ -383,7 +390,7 @@ async function logout() {
       return null;
     }, 15000);
     if (at === 'out') {
-      finish(false, '網站已經在登入畫面：可能早就登出，也可能是逾時。\n逾時的話，系統還是可能記成沒有正常登出。');
+      finish(false, '網站已經在登入畫面：可能早就登出，也可能是逾時。\n逾時的話，系統還是可能記成沒有正常登出。', true);
       endFoot(false);
       return;
     }
@@ -403,12 +410,14 @@ async function logout() {
     }
     step('確認回到登入畫面');
     if (!await until(function () { return see('pass'); }, 15000)) {
-      throw new Error('按了登出，但沒有看到登入畫面，請自己看一眼網站分頁');
+      const e = new Error('按了登出，但沒有看到登入畫面，請自己看一眼網站分頁');
+      e.unsure = true;
+      throw e;
     }
     finish(true, '已登出');
     bye();
   } catch (e) {
-    finish(false, e.message);
+    finish(false, e.message, e.unsure);
     endFoot(true);
   }
 }
@@ -515,7 +524,8 @@ port.onMessage.addListener(async function (m) {
   item = m.item;
   item.f = item.f || {};
   pageWindow = m.pageWindow;
-  $('title').textContent = { login: '登入', logout: '登出', setup: '設定位置' }[mode] + '：' + (item.name || '未命名');
+  $('title').textContent = { login: '登入', logout: '登出', setup: '設定位置' }[mode] + '：' + (item.name || '未命名') +
+    (item.of > 1 ? '（' + item.no + '／' + item.of + '）' : '');
   await allow();
   await ({ login: login, logout: logout, setup: setup }[mode])();
 });
@@ -524,6 +534,7 @@ port.onDisconnect.addListener(function () {
   Object.keys(waiting).forEach(function (k) { waiting[k].no(new Error('便籤工具已經斷線')); });
   if (captcha.abort) captcha.abort(new Error('便籤工具已經斷線'));
   if (picking) stopPick();
+  if (item && item.of > 1 && !over) { window.close(); return; }    // 整批被按了停止
   if (!item) status('請從便籤工具的「登入」按鈕開啟', 'bad');
   else if (mode === 'setup') status('便籤工具已經斷線，還沒儲存的位置不會保留', 'bad');
 });
