@@ -1894,7 +1894,7 @@
       body.appendChild(bar);
 
       /* 一鍵登入／登出（261226m）：有任何一筆設好自動登入才出現。小視窗唯讀，不放 */
-      if (!RO && window.AutoLogin && entries.some(function (x) { return AutoLogin.canUse(tab, x) && AutoLogin.ready(x); })) {
+      if (!RO && window.AutoLogin && entries.some(function (x) { return AutoLogin.canUse(tab, x) && AutoLogin.usable(x); })) {
         var ab = document.createElement('div');
         ab.className = 'link-bar al-bar';
         [['login', '登入已勾選'], ['logout', '登出已勾選']].forEach(function (d) {
@@ -1914,7 +1914,8 @@
 
     entries.forEach(function (item) {
       var okey = tab.id + '::' + item.id;
-      var more = hasDetails(item);
+      // 加密卡片裡只有網址的也能展開：可以只設定登出，不用填帳號密碼（261226o）
+      var more = hasDetails(item) || (!RO && !!window.AutoLogin && AutoLogin.canUse(tab, item));
       var open = more && !!pvOpen[okey];
       var urls = item.urls || [];
       var url0 = firstUrl(item);

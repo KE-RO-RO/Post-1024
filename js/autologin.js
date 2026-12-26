@@ -23,13 +23,17 @@
   /** 卡片上要不要出現「自動登入」那一列 */
   function canUse(tab, item) {
     var url = item.urls && item.urls[0] && item.urls[0].url;
-    return tab.encrypted === true && /^https?:/i.test(url || '') && !!item.user && !!item.pass;
+    return tab.encrypted === true && /^https?:/i.test(url || '');
   }
+  /* 登入和登出各自獨立：只設其中一邊也可以用（261226o） */
+  function hasCred(item) { return !!item.user && !!item.pass; }
   function ready(item) {
     var f = item.auto && item.auto.f;
-    return !!(f && f.user && f.pass && f.login);
+    return hasCred(item) && !!(f && f.user && f.pass && f.login);
   }
-  function canLogout(item) { return ready(item) && !!item.auto.f.logout; }
+  function canLogout(item) { return !!(item.auto && item.auto.f && item.auto.f.logout); }
+  /** 登入或登出，至少有一邊能用 */
+  function usable(item) { return ready(item) || canLogout(item); }
 
   /** 接上登入助手。這個網頁碰不到擴充功能時回 null */
   function connect() {
@@ -163,7 +167,7 @@
 
     port.postMessage({ type: 'start', mode: mode, item: {
       id: itemId, name: item.name, url: item.urls[0].url,
-      f: (item.auto && item.auto.f) || {}, hasOtp: !!totp, no: job ? job.no : 0, of: job ? job.of : 0,
+      f: (item.auto && item.auto.f) || {}, hasOtp: !!totp, hasCred: hasCred(item), no: job ? job.no : 0, of: job ? job.of : 0,
       all: job ? job.all : null
     } });
     return run;
@@ -180,7 +184,7 @@
       if (t.type === 'totp' || t.encrypted !== true) return;
       var list = ui.entries(t);
       if (!list) { out.locked++; return; }
-      list.forEach(function (x) { if (x.id !== itemId && canUse(t, x) && ready(x)) out.list.push({ tab: t, item: x }); });
+      list.forEach(function (x) { if (x.id !== itemId && canUse(t, x) && usable(x)) out.list.push({ tab: t, item: x }); });
     });
     return out;
   }
@@ -225,8 +229,8 @@
       list.forEach(function (x) { opt(t.id + '|' + x.id, (x.name || '未命名') + '（' + t.title + '）'); });
     });
     if (cur && !hasCur) opt(cur.tab + '|' + cur.id, locked ? '維持原本的設定（TOTP 卡鎖著，看不到名稱）' : '原本的帳號已經找不到，請重選');
-    wrap.appendChild(l);
-    wrap.appendChild(sel);
+    // 沒有帳號密碼的只能設登出，用不到驗證碼
+    if (hasCred(item) || cur) { wrap.appendChild(l); wrap.appendChild(sel); }
 
     var from = samples(item.id), pick = document.createElement('select');
     pick.id = 'alFrom';
@@ -234,8 +238,8 @@
     var pl = document.createElement('label');
     pl.textContent = '欄位與按鈕的位置';
     pl.htmlFor = 'alFrom';
-    [ready(item) ? '用這一筆目前的，再到網頁上調整' : '自己到網頁上點選'].concat(from.list.map(function (s) {
-      return '比照「' + (s.item.name || '未命名') + '」（' + (s.tab.title || '未命名') + '）';
+    [usable(item) ? '用這一筆目前的，再到網頁上調整' : '自己到網頁上點選'].concat(from.list.map(function (s) {
+      return '比照「' + (s.item.name || '未命名') + '」（' + (s.tab.title || '未命名') + (!ready(s.item) ? '，只有登出' : !canLogout(s.item) ? '，只有登入' : '') + '）';
     })).forEach(function (text, i) {
       var o = document.createElement('option');
       o.value = i ? String(i - 1) : '';
@@ -252,8 +256,8 @@
       hint.textContent = (locked ? '有 TOTP 卡還鎖著。要選裡面的帳號，先取消、解鎖那張卡再回來。' : '') +
         (pick.value
           ? '同一套系統、只有網址不同時用。只抄位置，網址和帳號密碼用這一筆自己的' +
-            (ready(item) ? '；這一筆原本的位置會換掉。' : '。')
-          : '接著會打開這一筆的第一條網址，照登入助手的指示，在網頁上點選帳號欄、密碼欄與登入鈕。' +
+            (usable(item) ? '；這一筆原本的位置會換掉。' : '。')
+          : '接著會打開這一筆的第一條網址，照登入助手的指示，在網頁上點選位置。登入和登出可以只設其中一邊。' +
             (from.locked ? '要比照鎖著的卡片裡的網站，先解鎖那張卡。' : ''));
       if (save) save.textContent = pick.value ? '套用' : '存檔並設定位置';
     }
@@ -271,7 +275,7 @@
           if (!now) { Clip.toast('卡片已經鎖定，請先解鎖', true); return; }
           var s = pick.value ? from.list[+pick.value] : null;
           var src = s && live(s.tab.id, s.item.id);
-          if (s && !(src && ready(src.item))) { Clip.toast('要比照的那一筆已經鎖定或改掉了，請重新按設定', true); return; }
+          if (s && !(src && usable(src.item))) { Clip.toast('要比照的那一筆已經鎖定或改掉了，請重新按設定', true); return; }
           var v = sel.value.split('|');
           var f = src ? copyFields(src.item, now.item) : now.item.auto && now.item.auto.f;
           now.item.auto = DB.normalizeAuto({ totp: sel.value ? { tab: v[0], id: v[1] } : null, f: f });
@@ -280,8 +284,8 @@
           ui.save(now.tab).then(function () {
             if (!src) { start('setup', now.tab, now.item, null); return; }
             DB.refresh();
-            Clip.toast('已比照「' + (src.item.name || '未命名') + '」，可以直接按登入' +
-              (f.otp && !sel.value ? '。還沒選 TOTP 帳號，驗證碼要自己輸入' : ''));
+            Clip.toast('已比照「' + (src.item.name || '未命名') + '」，' + (ready(now.item) ? '可以直接按登入' : canLogout(now.item) ? '可以直接按登出' : '填好帳號密碼就能登入') +
+              (ready(now.item) && f.otp && !sel.value ? '。還沒選 TOTP 帳號，驗證碼要自己輸入' : ''));
           });
         } }
       ]
@@ -347,13 +351,15 @@
     var list = ui.entries(tab);
     if (!list) { Clip.toast('卡片已經鎖定，請先解鎖', true); return; }
     var word = mode === 'login' ? '登入' : '登出';
-    // 只有網址、不需要登入的不列；有帳密但還沒設好的列出來，才不會以為全部做完了
+    /* 只有網址、不需要登入的不列；有帳密但還沒設好的列出來，才不會以為全部做完了。
+       只設登出的，一鍵登入直接略過；只設登入的，一鍵登出要列出來提醒，因為它可能還登入著 */
     var rows = list.filter(function (x) {
-      return canUse(tab, x) && (onlyIds ? onlyIds.indexOf(x.id) >= 0 : x.off !== true);
+      return canUse(tab, x) && (onlyIds ? onlyIds.indexOf(x.id) >= 0 : x.off !== true) &&
+        (mode === 'login' ? ready(x) || (hasCred(x) && !canLogout(x)) : canLogout(x) || hasCred(x));
     }).map(function (x) {
       var can = mode === 'login' ? ready(x) : canLogout(x);
       return { id: x.id, name: x.name || '未命名', can: can, link: (x.auto && x.auto.totp) || null, totp: null,
-        kind: 'todo', text: can ? '' : mode === 'login' || !ready(x) ? '還沒設定位置' : '還沒設定登出鈕' };
+        kind: 'todo', text: can ? '' : ready(x) ? '沒有設定登出，要登出請自己到網站' : '還沒設定位置' };
     });
     var jobs = rows.filter(function (r) { return r.can; });
     if (!jobs.length) return;
@@ -516,7 +522,7 @@
   }
 
   window.AutoLogin = {
-    setUI: setUI, canUse: canUse, ready: ready, canLogout: canLogout,
+    setUI: setUI, canUse: canUse, usable: usable, ready: ready, canLogout: canLogout,
     setup: setup, login: login, logout: logout, picked: picked, runAll: runAll, EXT_ID: EXT_ID,
     connect: connect, installed: installed, installSteps: installSteps
   };
