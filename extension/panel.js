@@ -84,10 +84,16 @@ async function until(fn, ms) {
   }
 }
 
-const see = function (k) { return item.f[k] ? exec(pageAct, ['see', item.f[k], '']) : Promise.resolve(null); };
+/** 動作的參數。驗證碼欄多帶帳號欄、密碼欄，用來分辨現在是不是還在登入頁 */
+const argsOf = function (op, k, val) {
+  const a = [op, item.f[k], val];
+  if (k === 'otp') a.push([item.f.user, item.f.pass]);
+  return a;
+};
+const see = function (k) { return item.f[k] ? exec(pageAct, argsOf('see', k, '')) : Promise.resolve(null); };
 
 async function fill(k, val, label) {
-  const r = await until(function () { return exec(pageAct, ['fill', item.f[k], val]); }, 5000);
+  const r = await until(function () { return exec(pageAct, argsOf('fill', k, val)); }, 5000);
   if (!r) throw new Error('找不到' + label + '，位置可能變了');
   if (!r.ok) throw new Error(label + '填進去的內容不完整（網站可能限制長度）');
 }
@@ -312,18 +318,24 @@ async function login(again) {
     await click('login', '登入鈕');
     if (second) {
       step('等驗證碼頁');
-      if (!await until(function () { return see('otp'); }, 20000)) throw new Error('沒有出現驗證碼欄，帳號密碼或圖文驗證可能不正確');
-      step('填入驗證碼');
-      await otp();
-      if (item.f.otpBtn) await click('otpBtn', '下一頁的送出鈕');
+      const next = await until(async function () {
+        if (await see('otp')) return 'otp';
+        return item.f.logout && (await see('logout') || await see('menu')) ? 'in' : null;    // 這次網站沒有要驗證碼
+      }, 20000);
+      if (!next) throw new Error('沒有出現驗證碼欄，帳號密碼或圖文驗證可能不正確');
+      if (next === 'otp') {
+        step('填入驗證碼');
+        await otp();
+        if (item.f.otpBtn) await click('otpBtn', '下一頁的送出鈕');
+      }
     }
 
     step('確認登入結果');
-    const gate = second ? 'otp' : 'pass';
     let gone = 0;
     const res = await until(async function () {
       if (item.f.logout && (await see('logout') || await see('menu'))) return 'sure';
-      gone = await loaded() && !await see(gate) ? gone + 1 : 0;
+      // 驗證碼錯了被退回登入頁，也不算離開
+      gone = await loaded() && !await see('pass') && !(second && await see('otp')) ? gone + 1 : 0;
       return gone >= (item.f.logout ? 12 : 4) ? 'maybe' : null;
     }, 20000);
     if (!res) throw new Error('還停在登入畫面，請看網站上顯示什麼原因');
@@ -411,6 +423,16 @@ chrome.runtime.onMessage.addListener(function (m, sender) {
   drawSetup();
 });
 
+/** 不能點選的原因，分開講才知道要做什麼 */
+async function whyNot() {
+  let t;
+  try { t = await chrome.tabs.get(tabId); } catch (e) { return '助手開的那個網站分頁已經關掉了。請關掉這個視窗，回便籤工具重新按「設定」'; }
+  if (t.status !== 'complete') return '網頁還沒載完，等它載完再按一次「點選」';
+  // 沒有允許過的網站，瀏覽器不會告訴助手網址
+  if (!t.url) return '網頁轉到了另一個網址，助手沒有得到允許。請看網站分頁的網址列，把這一筆的第一條網址改成那個網址，再重新按「設定」';
+  return '這一頁不能點選，可能沒有開成功。請到網站分頁重新整理，再按一次「點選」';
+}
+
 async function pick(k, kind) {
   if (picking) stopPick();
   const token = crypto.randomUUID();
@@ -418,7 +440,7 @@ async function pick(k, kind) {
   if (!await exec(pagePick, [token, kind])) {
     picking = null;
     drawSetup();
-    status('現在這一頁不能點選。如果網頁轉到了別的網址，請把那個網址填進這一筆的第一條網址再設定', 'bad');
+    status(await whyNot(), 'bad');
     return;
   }
   const t = await chrome.tabs.update(tabId, { active: true });

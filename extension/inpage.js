@@ -3,13 +3,22 @@
    來源或頁框對不上、或找到的不是剛好一個，一律當成找不到——不猜。 */
 'use strict';
 
-function pageAct(op, t, val) {
+function pageAct(op, t, val, form) {
   var top = window === window.top;
   if (location.origin !== t.o || (t.p ? (top || location.pathname !== t.p) : !top)) return null;
   var list;
   try { list = document.querySelectorAll(t.s); } catch (e) { return null; }
   if (list.length !== 1) return null;
   var el = list[0];
+  /* form = [帳號欄, 密碼欄]：兩格都在就是登入頁。這時驗證碼的位置若指到其中一格，
+     代表真正的驗證碼欄在下一頁、只是位置剛好一樣，不能填，不然會蓋掉密碼 */
+  if (form) {
+    var both = form.map(function (f) {
+      var hit = document.querySelectorAll(f.s);
+      return hit.length === 1 && hit[0].getBoundingClientRect().height > 0 ? hit[0] : null;
+    });
+    if (both[0] && both[1] && both.indexOf(el) >= 0) return null;
+  }
   var r = el.getBoundingClientRect();
   var cs = getComputedStyle(el);
   var visible = r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
