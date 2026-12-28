@@ -308,7 +308,7 @@
         port.onMessage.addListener(function (x) {
           post(ch, { r: r, m: x });
           if (x && x.type === 'busy' && last) say(last + '，沒有執行：登入助手還在忙上一個', 'warn');
-          if (x && x.type === 'done' && last) say(last + (x.ok ? '，完成' : '，沒有完成，原因在登入助手的視窗'), x.ok ? 'ok' : 'warn');
+          if (x && x.type === 'done' && !x.item && last) say(last + (x.ok ? '，完成' : '，沒有完成，原因在登入助手的視窗'), x.ok ? 'ok' : 'warn');
         });
         port.onDisconnect.addListener(function () {
           var missing = !!window.chrome.runtime.lastError;

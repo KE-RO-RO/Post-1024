@@ -150,12 +150,7 @@
       if (mode === 'login' && what === 'cred') {
         return Promise.resolve({ user: now.item.user, pass: now.item.pass });
       }
-      if (mode === 'login' && what === 'code' && run.totp) {
-        var t = run.totp, ms = Date.now();
-        return DB.totpCode(t.secret, DB.totpCounter(ms, t.period), t.digits, t.algo).then(function (c) {
-          return { code: c, left: t.period - Math.floor(ms / 1000) % t.period };
-        });
-      }
+      if (mode === 'login' && what === 'code' && run.totp) return codeOf(run.totp);
       if (mode === 'setup' && what && what.save) {
         var auto = DB.normalizeAuto({ totp: now.item.auto && now.item.auto.totp, f: what.save });
         now.item.auto = auto;
@@ -171,6 +166,14 @@
       all: job ? job.all : null
     } });
     return run;
+  }
+
+  /** 現在這一組驗證碼，和還剩幾秒 */
+  function codeOf(t) {
+    var ms = Date.now();
+    return DB.totpCode(t.secret, DB.totpCounter(ms, t.period), t.digits, t.algo).then(function (c) {
+      return { code: c, left: t.period - Math.floor(ms / 1000) % t.period };
+    });
   }
 
   function totpCards() {
@@ -336,8 +339,9 @@
   }
 
   /* ---------- 一鍵登入／登出（261226m） ----------
-     一筆做完才做下一筆，每次只交出那一筆的帳密。失敗的記下來繼續做；連線斷了、助手被關掉、
-     卡片鎖起來就整批停，不會自動重試 */
+     助手 0.1.12 起在背景同時進行（together），輪到哪一筆才交出哪一筆，登出不交出帳密；
+     舊版助手維持一筆一筆做（next）。失敗的記下來繼續做；連線斷了、助手被關掉、卡片鎖起來就整批停，
+     不會自動重試 */
 
   function picked(tab, mode) {
     return (ui.entries(tab) || []).filter(function (x) {
@@ -404,14 +408,128 @@
       /* 第一下：做完這一個就停；第二下：馬上停（例如正在等圖文驗證） */
       function halt() {
         if (batch !== b) return;
-        if (!b.stop) { b.stop = true; stopBtn.textContent = '不等了，馬上停'; draw(); return; }
+        if (!b.stop) {
+          b.stop = true;
+          stopBtn.textContent = '不等了，馬上停';
+          if (b.port) b.port.postMessage({ type: 'stop' });
+          draw();
+          return;
+        }
+        if (b.port) { try { b.port.disconnect(); } catch (e) { /* 已經斷了 */ } b.quit('做到一半停下來，請看一眼網站'); return; }
         var r = jobs[b.at];
         if (b.run) try { b.run.port.disconnect(); } catch (e) { /* 已經斷了 */ }
         if (b.run && b.run.asking) r.end('none', '還沒允許網站就停了');
         else r.end('halt', '做到一半停下來，請看一眼網站');
       }
 
-      next();
+      together();
+
+      /** 整批同時登入或登出。助手沒有先打招呼（hello）就是舊版，改成一筆一筆做 */
+      function together() {
+        var port = remote ? RemoteLink.open() : connect(), sent = false, asking = false, finished = false;
+        var todo = jobs.filter(function (r) {
+          if (mode !== 'login' || !r.link || r.totp) return true;
+          r.kind = 'fail';
+          r.text = '找不到對應的 TOTP 帳號，請按「設定」重選';
+          return false;
+        });
+        if (!port) { none('找不到登入助手'); return; }
+        if (!todo.length) { finished = true; port.disconnect(); over(); return; }
+        b.port = port;
+        draw();
+        var old = setTimeout(function () {
+          if (finished || sent) return;
+          finished = true;
+          b.port = null;
+          port.disconnect();
+          next();
+        }, 3000);
+
+        /** 整批到此為止：還沒開始的是「沒有做」，做到一半的算失敗 */
+        function quit(half, why) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(old);
+          todo.forEach(function (r) {
+            if (r.kind === 'now') { r.kind = 'fail'; r.text = half; }
+            else if (r.kind === 'todo' && why) r.text = why;
+          });
+          over();
+        }
+        function none(why) { quit(why, why); }
+        b.quit = function (half) { quit(half, asking ? '還沒允許網站就停了' : ''); };
+
+        port.onDisconnect.addListener(function (why) {
+          var err = !remote && runtime().lastError;
+          if (err || why === 'none') none('找不到登入助手');
+          else if (remote && !RemoteLink.connected()) quit('做到一半連線斷了，請看一眼網站', '跟另一個設定檔的連線斷了');
+          else if (asking) none('還沒允許網站，助手視窗就關掉了');
+          else quit('助手視窗被關掉，做到一半，請看一眼網站', '助手視窗被關掉了');
+        });
+
+        port.onMessage.addListener(function (m) {
+          if (!m || finished) return;
+          if (m.type === 'hello' && !sent) {
+            sent = true;
+            clearTimeout(old);
+            port.postMessage({ type: 'start', mode: mode, item: {
+              name: todo.length + ' 個網站', all: sites(todo),
+              jobs: todo.map(function (r) {
+                var x = (live(tab.id, r.id) || {}).item;
+                return { id: r.id, name: r.name, cap: mode === 'login' && !!(x && x.auto.f.cap), keys: hostsOf(r) };
+              })
+            } });
+            return;
+          }
+          if (m.type === 'busy') { none('登入助手還在忙別的，處理完或關掉它的視窗再做'); return; }
+          if (m.type === 'allow') { asking = !!m.on; return; }
+          if (m.type === 'done' && !m.item) { if (m.none) none(String(m.text || '')); else quit('沒有收到結果，請看一眼網站'); return; }
+          var r = todo.filter(function (x) { return x.id === m.item; })[0];
+          if (!r) return;
+          if (m.type === 'state' && r.kind === 'now') { r.text = String(m.text || ''); draw(); return; }
+          if (m.type === 'done' && r.kind === 'now') {
+            r.kind = m.unsure ? 'unsure' : m.ok ? 'ok' : 'fail';
+            r.text = String(m.text || '').split('\n')[0];
+            r.totp = null;
+            draw();
+            return;
+          }
+          if (m.type !== 'ask') return;
+          give(r, m.what).then(function (v) {
+            port.postMessage({ type: 'answer', id: m.id, value: v });
+          }, function (e) {
+            port.postMessage({ type: 'answer', id: m.id, error: e.message });
+          });
+        });
+
+        /** 助手輪到這一筆才來要。做完的、還沒開始的，都不給帳密 */
+        function give(r, what) {
+          var now = live(tab.id, r.id);
+          if (what === 'job' && r.kind === 'todo') {
+            if (!now) {
+              var gone = !!ui.entries(DB.findTab(tab.id) || {});
+              r.kind = gone ? 'fail' : 'todo';
+              r.text = gone ? '這一筆已經不在卡片裡' : '卡片已經鎖定';
+              draw();
+              return Promise.resolve(null);
+            }
+            r.kind = 'now';
+            r.text = '';
+            draw();
+            return Promise.resolve({ id: r.id, name: r.name, url: now.item.urls[0].url, f: now.item.auto.f, hasOtp: !!r.totp });
+          }
+          if (r.kind !== 'now') return Promise.reject(new Error('這個動作不支援'));
+          if (!now) return Promise.reject(new Error('卡片已經鎖定。請回便籤工具解鎖，再重來一次'));
+          if (mode === 'login' && what === 'cred') return Promise.resolve({ user: now.item.user, pass: now.item.pass });
+          if (mode === 'login' && what === 'code' && r.totp) return codeOf(r.totp);
+          return Promise.reject(new Error('這個動作不支援'));
+        }
+      }
+
+      /** 同一台主機的網站共用登入狀態，助手靠這個避免同時做 */
+      function hostsOf(r) {
+        return sites([r]).map(function (o) { return new URL(o).hostname; }).filter(function (h, i, a) { return a.indexOf(h) === i; });
+      }
 
       function next() {
         b.at++;
@@ -459,7 +577,11 @@
 
       function draw() {
         var r = jobs[b.at];
-        if (batch === b && r) {
+        if (batch === b && b.port) {
+          var left = jobs.filter(function (x) { return x.kind === 'todo' || x.kind === 'now'; }).length;
+          head.textContent = '完成 ' + (jobs.length - left) + '／' + jobs.length + ' 個，好幾個在背景同時進行。' +
+            (b.stop ? '做完進行中的就停。' : mode === 'login' ? '要輸入圖文驗證的會排在助手視窗。' : '做完請看一眼結果。');
+        } else if (batch === b && r) {
           head.textContent = '第 ' + (b.at + 1) + '／' + jobs.length + ' 個：「' + r.name + '」。' +
             (b.stop ? '做完這一個就停。' : mode === 'login' ? '要輸入圖文驗證時，助手視窗會跳出來。' : '');
         } else {
@@ -484,7 +606,7 @@
           d.appendChild(n);
           box.appendChild(d);
         });
-        if (batch === b && box.querySelector('.now')) box.querySelector('.now').scrollIntoView({ block: 'nearest' });
+        if (batch === b && !b.port && box.querySelector('.now')) box.querySelector('.now').scrollIntoView({ block: 'nearest' });
       }
 
       function summary() {
