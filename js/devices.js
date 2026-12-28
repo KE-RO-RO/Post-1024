@@ -21,12 +21,13 @@
   var OK_KEY = 'stickyNotes.devok.v1';
   var TICK = 60 * 1000;                 // 多久檢查一次
   var TOUCH = 10 * 60 * 1000;           // 多久更新一次「最後使用」
-  var LOCK = 30 * 60 * 1000;            // 多久沒辦法確認就鎖上加密的卡片
+  var HIDE = 60 * 60 * 1000;            // 多久沒跟雲端確認就先不顯示內容（261228b）
+  var IDLE = 86400000;                  // 多久沒用就可以手動從清單移除
   var STALE = 7 * 86400000;             // 多久沒用就從清單拿掉
-  var KICK_KEEP = 30 * 86400000;
+  var KICK_KEEP = 180 * 86400000;       // 登出命令留多久，很久沒開機的也收得到
   var API = 'https://www.googleapis.com/drive/v3/files';
 
-  var ui = null, me = null, last = null, running = null, barEl = null, lockedAt = 0, wasPrimary = false;
+  var ui = null, me = null, last = null, running = null, barEl = null, coverEl = null, okMem = 0, wasPrimary = false;
 
   /* ---------- 這台記住的東西 ---------- */
 
@@ -50,11 +51,12 @@
     }).join('');
   }
   function okAt(v) {
+    if (v !== undefined) okMem = v;        // 分頁暫存不能用時靠這個
     try {
       if (v === undefined) return Number(sessionStorage.getItem(OK_KEY)) || 0;
       if (v) sessionStorage.setItem(OK_KEY, String(v)); else sessionStorage.removeItem(OK_KEY);
     } catch (e) { /* 忽略 */ }
-    return v || 0;
+    return okMem;
   }
 
   function label() {
@@ -188,6 +190,7 @@
       running = null;
       if (r === 'kicked') { beKicked(); return r; }
       okAt(Date.now());
+      uncover();
       return r;
     }, function () { running = null; return 'skip'; });
     return running;
@@ -270,21 +273,66 @@
     });
   }
 
-  /* ---------- 太久沒確認、續用（261228a） ----------
-     以前滿 30 分鐘會遮住整個畫面。瀏覽器擋彈出視窗的人續不了期，沒被踢除也一直被遮，
-     所以改成只鎖加密的卡片；真的被踢除的，一連上就由 beKicked() 清掉 */
+  /* ---------- 太久沒確認就先不顯示內容、續用（261228b） ----------
+     被踢除的那台如果連不上雲端就收不到命令，所以滿一小時沒確認過一律先蓋住，
+     接回來才看得到。瀏覽器擋彈出視窗的人自己續不了期，快到期時先出現「續用」，
+     按一下就接回來、不用重新登入。這是不顯示，不是加密 */
 
-  /** 鎖一次之後重新起算：離線的人自己用主密碼解開，不會每分鐘又被鎖回去 */
-  function lockCards() {
-    lockedAt = Date.now();
-    if (!DB.raw().tabs.some(function (t) { return Vault.isCardUnlocked(t.id); })) return;
-    Vault.lockAll();
-    DB.refresh();
-    ui.toast('超過 30 分鐘沒連上雲端，加密的卡片已鎖上');
+  function stale() {
+    var t = okAt();
+    return !!t && Drive.linked() && Math.abs(Date.now() - t) > HIDE;
   }
+
+  /** 只蓋住，不清東西：還沒存的編輯視窗留著，接回來繼續 */
+  function cover() {
+    if (!coverEl) {
+      PiP.close();
+      coverEl = document.createElement('div');
+      coverEl.id = 'deviceCover';
+      var box = document.createElement('div');
+      box.className = 'dv-cover-box';
+      var h = document.createElement('h2');
+      h.textContent = '內容先隱藏';
+      box.appendChild(h);
+      box.appendChild(para(''));
+      box.appendChild(btn('續用', renew, 'btn-primary'));
+      coverEl.appendChild(box);
+      document.body.appendChild(coverEl);
+      document.getElementById('app').inert = true;
+      document.body.classList.add('dv-covered');
+      // 開著的彈窗也藏起來；接回來的途中要問事情（換帳號）時，showModal 會自己拿掉這個記號
+      document.getElementById('modalBackdrop').classList.add('dv-held');
+      if (document.activeElement) document.activeElement.blur();
+    }
+    var text = navigator.onLine === false
+      ? '現在沒有網路。網路恢復、跟雲端確認過就會顯示。'
+      : Drive.renewState() ? '超過 1 小時沒有跟雲端確認。按「續用」接回來就會顯示，內容都還在。'
+        : '正在跟雲端確認…';
+    var p = coverEl.querySelector('p');
+    if (p.textContent !== text) p.textContent = text;
+  }
+
+  function uncover() {
+    if (!coverEl) return;
+    coverEl.remove();
+    coverEl = null;
+    document.getElementById('app').inert = false;
+    document.body.classList.remove('dv-covered');
+    document.getElementById('modalBackdrop').classList.remove('dv-held');
+  }
+
+  // 蓋住時快速鍵也不能用（複製鍵、關掉藏著的彈窗）
+  window.addEventListener('keydown', function (e) {
+    if (!coverEl || coverEl.contains(e.target)) return;
+    var m = document.getElementById('modalBackdrop');
+    if (!m.hidden && !m.classList.contains('dv-held') && m.contains(e.target)) return;
+    e.stopImmediatePropagation();
+  }, true);
 
   /** 頂部列下面那一條。離線時按了也接不上，不出現（雲朵會寫離線） */
   function drawBar() {
+    if (!Drive.linked()) uncover();
+    else if (coverEl || stale()) cover();
     var s = navigator.onLine === false ? '' : Drive.renewState();
     if (!s) {
       if (barEl) { barEl.remove(); barEl = null; }
@@ -299,7 +347,7 @@
       document.getElementById('topbar').insertAdjacentElement('afterend', barEl);
     }
     var text = s === 'soon' ? '雲端連線快到期，按一下就能繼續用'
-      : '雲端連線已中斷，現在改的內容還沒存到雲端，關掉分頁就會不見';
+      : '雲端連線已中斷，現在改的內容還沒存到雲端，關掉分頁就會不見。太久沒接回會先隱藏內容';
     if (barEl.firstChild.textContent !== text) barEl.firstChild.textContent = text;
   }
 
@@ -309,14 +357,20 @@
       if (r === 'error') ui.toast('沒有接上：' + (Drive.status().msg || '請再試一次'), true);
     });
   }
+
   function tick() {
     if (!Drive.linked()) { okAt(0); drawBar(); return; }
+    if (stale()) cover();                   // 從睡眠醒來：先蓋住再問雲端，內容不會先露出來
     check().then(function (r) {
       drawBar();
       if (r !== 'skip' || !Drive.linked()) return;
-      var t = okAt();
-      if (!t) okAt(Date.now());             // 剛更新到這一版的分頁，從現在起算
-      else if (Date.now() - Math.max(t, lockedAt) > LOCK) lockCards();
+      if (!okAt()) okAt(Date.now());        // 剛更新到這一版的分頁，從現在起算
+      // 還在自動續期就先不鎖：續得到的電腦睡醒之後，不必每次重打主密碼
+      if (coverEl && (navigator.onLine === false || Drive.renewState()) &&
+          DB.raw().tabs.some(function (t) { return Vault.isCardUnlocked(t.id); })) {
+        Vault.lockAll();
+        DB.refresh();
+      }
     });
   }
 
@@ -387,6 +441,10 @@
           var waiting = Object.keys(last.devices).filter(function (id) {
             return id !== me.id && last.kicks.some(function (x) { return aimed(x, id, last.devices[id].made, old); });
           });
+          // 已經從清單移除、還沒收到命令的也要重發
+          last.kicks.forEach(function (x) {
+            if (x.to !== 'all' && x.to !== me.id && !last.devices[x.to] && waiting.indexOf(x.to) < 0) waiting.push(x.to);
+          });
           return create('sndev-primary', { id: me.id, pub: k.pub }).then(function () {
             return Promise.all(waiting.map(function (id) { return sendKick(k, id); }));
           }).then(function () {
@@ -417,6 +475,24 @@
           });
         }).then(check).then(function () { ui.toast('已送出，等對方連線就會登出'); open(); }, fail);
       }, open);
+  }
+
+  /** 只把那一筆拿掉（無痕視窗、還原過的電腦留下來的）。登出命令不動，它真的回來還是會被登出 */
+  function drop(d, waiting) {
+    ui.show({
+      title: '從清單移除「' + (d.name || d.label) + '」？',
+      body: para(waiting ? '登出命令會留著：那台如果還在，連上雲端一樣會被登出。'
+        : '這不會登出那台。它如果還在用，連上雲端後會自己回到清單。要登出請用主裝置按「登出」。'),
+      buttons: [{ text: '取消', onClick: open }, { text: '移除', cls: 'btn-danger', onClick: function () {
+        ui.close();
+        remove(d.file).then(check).then(function (r) {
+          if (r === 'kicked') return;
+          if (r !== 'ok' || last.devices[d.id]) { fail(); return; }
+          ui.toast('已從清單移除');
+          open();
+        });
+      } }]
+    });
   }
 
   function rename() {
@@ -499,6 +575,9 @@
       if (id === me.id) row.appendChild(btn('改名稱', rename, 'link-mini'));
       else if (waiting) row.appendChild(para('等待登出'));
       else if (boss) row.appendChild(btn('登出', function () { kick(id, d.name || d.label); }, 'link-mini'));
+      if (id !== me.id && !(p && p.id === id) && (waiting || Date.now() - Date.parse(d.seen) > IDLE)) {
+        row.appendChild(btn('移除', function () { drop(d, waiting); }, 'link-mini'));
+      }
       wrap.appendChild(row);
     });
 
