@@ -85,6 +85,8 @@
   var autoTimer = null;
   var renewTimer = null;
   var started = false;
+  var askedAt = 0;         // 正在跟 Google 要權杖（開始的時間）。0＝沒有
+  var renewFail = false;   // 自己續期沒成功（多半是瀏覽器擋彈出視窗），要使用者按一下（261228a）
   var epoch = 0;       // 每次清掉資料就加一：清掉之前開始的同步，回來時不能再寫東西（261226c）
 
   /* 這個分頁先前登入過沒有。用來決定要不要自動靜默取權杖（B）。 */
@@ -102,7 +104,25 @@
     emit();
   }
 
+  function tokenOk() { return !!token && now() < tokenExp - 60000; }
+
+  /**
+   * 要不要請使用者按「續用」（261228a）。
+   * 續期一定會開 Google 的視窗，瀏覽器擋的是網頁自己跳的；使用者按下去開的不會擋。
+   * 還排著自動續期、或正在要權杖時不算，免得自動續得到的人看到提示條一閃。
+   * @returns {string} ''｜'soon'（還能用，快到期）｜'lost'（已經斷了）
+   */
+  function renewState() {
+    if (!seenLogin || (askedAt && now() - askedAt < 60000)) return '';
+    if (tokenOk()) return renewFail ? 'soon' : '';
+    return renewFail || !renewTimer ? 'lost' : '';
+  }
+
   function status() {
+    // 權杖沒了就不能再寫「已同步」：改的東西其實上不去
+    if (st.state === 'ok' && renewState() === 'lost') {
+      return { state: 'offline', msg: '按上方的「續用」接回來', email: st.email, at: st.at, syncedAt: st.syncedAt, dirty: st.dirty };
+    }
     return { state: st.state, msg: st.msg, email: st.email, at: st.at, syncedAt: st.syncedAt, dirty: st.dirty };
   }
 
@@ -184,6 +204,25 @@
    *                        可能不是使用者選的那個（v4.34）
    */
   function askToken(prompt, hint) {
+    askedAt = now();
+    return requestToken(prompt, hint).then(function (tk) {
+      askedAt = 0; renewFail = false;
+      emit();
+      return tk;
+    }, function (e) {
+      askedAt = 0;
+      // 自己按「登入」選帳號時關掉視窗不算：手上那張可能還能用
+      if (prompt === '') {
+        renewFail = true;
+        // 手上那張還能用時先寫「快到期」，真的到期的當下再換成「已中斷」
+        if (tokenOk()) setTimeout(emit, tokenExp - 60000 - now() + 50);
+      }
+      emit();
+      throw e;
+    });
+  }
+
+  function requestToken(prompt, hint) {
     return loadGis().then(function () {
       return new Promise(function (resolve, reject) {
         if (!tokenClient) {
@@ -305,7 +344,7 @@
         keepalive: !!opt.keepalive
       }).then(function (r) {
         noteServerTime(r, sentAt);
-        if (r.status === 401) { token = ''; tokenExp = 0; throw new Error('授權過期，請重新登入'); }
+        if (r.status === 401) { token = ''; tokenExp = 0; renewFail = true; emit(); throw new Error('授權過期，請重新登入'); }
         if (!r.ok) throw new Error('Drive 回應 ' + r.status);
         return opt.text ? r.text() : r.json();
       });
@@ -313,8 +352,8 @@
   }
 
   var backend = {
-    signIn: function () {
-      return getToken(true).then(function () {
+    signIn: function (quiet) {
+      return (quiet ? askToken('', st.email) : getToken(true)).then(function () {
         return fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
           headers: { Authorization: 'Bearer ' + token }
         }).then(function (r) { return r.ok ? r.json() : null; })
@@ -541,10 +580,14 @@
     });
   }
 
-  function signIn() {
+  /**
+   * @param {Object} [opt] { quiet: true }＝按「續用」：指定上次的帳號，不重選（261228a）。
+   *        一定要在使用者按下去的當下呼叫，中間不能等別的，不然視窗會被擋
+   */
+  function signIn(opt) {
     setState('syncing');
     var prev = st.email;
-    return backend.signIn().then(function (email) {
+    return backend.signIn(!!(opt && opt.quiet && prev)).then(function (email) {
       if (prev && email && prev !== email && !DB.isEmpty()) {
         return switchAccount(prev, email).then(function (ok) {
           return ok ? finishSignIn(email) : 'out';
@@ -552,6 +595,8 @@
       }
       return finishSignIn(email);
     }).catch(function (e) {
+      // 快到期時按「續用」又關掉視窗：手上那張還能用，不要連同步都停掉
+      if (opt && opt.quiet && tokenOk()) { setState('ok'); return 'error'; }
       var r = explain(e);
       st.state = r.state === 'out' ? 'out' : r.state;
       setState(st.state, r.msg);
@@ -642,7 +687,7 @@
           window.google.accounts.oauth2.revoke(token, function () {});
         }
       } catch (e) { /* 撤銷失敗不影響本機登出 */ }
-      token = ''; tokenExp = 0;
+      token = ''; tokenExp = 0; renewFail = false; askedAt = 0;
       if (renewTimer) { clearTimeout(renewTimer); renewTimer = null; }
       if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
       st.state = 'out'; st.email = ''; st.fileId = ''; st.at = ''; st.syncedAt = ''; st.dirty = false;
@@ -724,7 +769,8 @@
     isSignedIn: function () { return st.state !== 'out'; },
     // 給 devices.js：權杖還有效才發請求，不為了檢查去叫出 Google 的視窗
     request: api,
-    canRequest: function () { return st.state !== 'out' && !!token && now() < tokenExp - 60000; },
+    canRequest: function () { return st.state !== 'out' && tokenOk(); },
+    renewState: renewState,
     linked: function () { return seenLogin; },     // 這個分頁登入過、還沒登出（自動續登失敗也算）
     wipe: wipe,
     cloudVault: cloudVault,

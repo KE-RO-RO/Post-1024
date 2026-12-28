@@ -21,12 +21,12 @@
   var OK_KEY = 'stickyNotes.devok.v1';
   var TICK = 60 * 1000;                 // 多久檢查一次
   var TOUCH = 10 * 60 * 1000;           // 多久更新一次「最後使用」
-  var COVER = 30 * 60 * 1000;           // 多久沒辦法確認就遮住畫面
+  var LOCK = 30 * 60 * 1000;            // 多久沒辦法確認就鎖上加密的卡片
   var STALE = 7 * 86400000;             // 多久沒用就從清單拿掉
   var KICK_KEEP = 30 * 86400000;
   var API = 'https://www.googleapis.com/drive/v3/files';
 
-  var ui = null, me = null, last = null, running = null, coverEl = null, wasPrimary = false;
+  var ui = null, me = null, last = null, running = null, barEl = null, lockedAt = 0, wasPrimary = false;
 
   /* ---------- 這台記住的東西 ---------- */
 
@@ -188,7 +188,6 @@
       running = null;
       if (r === 'kicked') { beKicked(); return r; }
       okAt(Date.now());
-      uncover();
       return r;
     }, function () { running = null; return 'skip'; });
     return running;
@@ -233,7 +232,6 @@
     saveMe();
     last = null;
     okAt(0);
-    uncover();
     PiP.close();
     ui.close();
     Drive.wipe();                // 不上傳、不撤銷授權（撤銷會連主裝置一起登出）
@@ -272,54 +270,53 @@
     });
   }
 
-  /* ---------- 遮住畫面 ---------- */
+  /* ---------- 太久沒確認、續用（261228a） ----------
+     以前滿 30 分鐘會遮住整個畫面。瀏覽器擋彈出視窗的人續不了期，沒被踢除也一直被遮，
+     所以改成只鎖加密的卡片；真的被踢除的，一連上就由 beKicked() 清掉 */
 
-  function cover() {
-    if (coverEl) return;
-    PiP.close();
+  /** 鎖一次之後重新起算：離線的人自己用主密碼解開，不會每分鐘又被鎖回去 */
+  function lockCards() {
+    lockedAt = Date.now();
+    if (!DB.raw().tabs.some(function (t) { return Vault.isCardUnlocked(t.id); })) return;
     Vault.lockAll();
-    ui.close();
     DB.refresh();
-    coverEl = document.createElement('div');
-    coverEl.id = 'deviceCover';
-    var box = document.createElement('div');
-    box.className = 'dv-cover-box';
-    var h = document.createElement('h2');
-    h.textContent = '先遮住畫面';
-    box.appendChild(h);
-    box.appendChild(para('超過 30 分鐘沒辦法跟雲端確認這台還能不能使用。重新登入就會回來，內容都還在。'));
-    var row = document.createElement('div');
-    row.className = 'dv-row';
-    row.appendChild(btn('登入 Google', function () { Drive.signIn(); }, 'btn-primary'));
-    row.appendChild(btn('再檢查一次', function () {
-      check().then(function (r) { if (r === 'skip') ui.toast('還是連不上，請重新登入', true); });
-    }));
-    box.appendChild(row);
-    coverEl.appendChild(box);
-    document.body.appendChild(coverEl);
-    document.getElementById('app').inert = true;
+    ui.toast('超過 30 分鐘沒連上雲端，加密的卡片已鎖上');
   }
-  function uncover() {
-    if (!coverEl) return;
-    coverEl.remove();
-    coverEl = null;
-    document.getElementById('app').inert = false;
-  }
-  // 遮住時複製鍵也不能用
-  window.addEventListener('keydown', function (e) {
-    if (!coverEl) return;
-    var t = e.target;
-    if (coverEl.contains(t) || (t.closest && t.closest('#modal'))) return;
-    e.stopImmediatePropagation();
-  }, true);
 
+  /** 頂部列下面那一條。離線時按了也接不上，不出現（雲朵會寫離線） */
+  function drawBar() {
+    var s = navigator.onLine === false ? '' : Drive.renewState();
+    if (!s) {
+      if (barEl) { barEl.remove(); barEl = null; }
+      return;
+    }
+    if (!barEl) {
+      barEl = document.createElement('div');
+      barEl.id = 'renewBar';
+      barEl.setAttribute('role', 'status');
+      barEl.appendChild(document.createElement('span'));
+      barEl.appendChild(btn('續用', renew, 'btn-primary'));
+      document.getElementById('topbar').insertAdjacentElement('afterend', barEl);
+    }
+    var text = s === 'soon' ? '雲端連線快到期，按一下就能繼續用'
+      : '雲端連線已中斷，現在改的內容還沒存到雲端，關掉分頁就會不見';
+    if (barEl.firstChild.textContent !== text) barEl.firstChild.textContent = text;
+  }
+
+  function renew() {
+    Drive.signIn({ quiet: true }).then(function (r) {
+      drawBar();
+      if (r === 'error') ui.toast('沒有接上：' + (Drive.status().msg || '請再試一次'), true);
+    });
+  }
   function tick() {
-    if (!Drive.linked()) { okAt(0); uncover(); return; }
+    if (!Drive.linked()) { okAt(0); drawBar(); return; }
     check().then(function (r) {
+      drawBar();
       if (r !== 'skip' || !Drive.linked()) return;
       var t = okAt();
       if (!t) okAt(Date.now());             // 剛更新到這一版的分頁，從現在起算
-      else if (Date.now() - t > COVER) cover();
+      else if (Date.now() - Math.max(t, lockedAt) > LOCK) lockCards();
     });
   }
 
@@ -520,12 +517,12 @@
     ui = deps;
     loadMe();
     setInterval(tick, TICK);
-    setTimeout(tick, 3000);      // 重新整理之後不要等一分鐘才決定要不要遮住
+    setTimeout(tick, 3000);      // 重新整理之後不要等一分鐘才檢查
     document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
     window.addEventListener('online', tick);
     // 同一個瀏覽器的別的分頁被踢除時，這一頁馬上跟著檢查
     window.addEventListener('storage', function (e) { if (e.key === LOCAL && Drive.linked()) tick(); });
   }
 
-  window.Devices = { init: init, onSignedIn: onSignedIn, open: open, _tick: tick, _check: check };
+  window.Devices = { init: init, onSignedIn: onSignedIn, drawBar: drawBar, open: open, _tick: tick, _check: check };
 })();
