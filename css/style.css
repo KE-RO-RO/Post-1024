@@ -2914,13 +2914,13 @@ textarea,
 .dv-name b { font-weight: 500; }
 .dv-name small { display: block; color: var(--text-dim); font-size: 12px; }
 .dv-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 10px; }
-/* 比彈窗（200）低：重新登入時可能要在上面問「換帳號」 */
-#deviceCover {
-  position: fixed; inset: 0; z-index: 190;
-  display: grid; place-items: center; padding: 20px; background: var(--bg);
+/* 雲端續不了期時，頂部列下面的提示條（261228a） */
+#renewBar {
+  flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 7px 16px; font-size: 13px; color: var(--text);
+  background: var(--panel); border-bottom: 1px solid var(--accent-line);
 }
-.dv-cover-box { max-width: 420px; color: var(--text); }
-.dv-cover-box h2 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
+#renewBar .btn-primary { padding: 3px 14px; }
 /* 預設的藍色連結在深色主題看不清楚 */
 .help-list a { color: inherit; text-decoration: underline; }
 
