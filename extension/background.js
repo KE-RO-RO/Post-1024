@@ -34,6 +34,7 @@ chrome.runtime.onConnectExternal.addListener(function (port) {
   }
 
   const r = run = { page: port, panel: null, windowId: 0, start: null, idle: false };
+  send(port, { type: 'hello', batch: 1 });            // 便籤靠這一句知道這一版可以整批同時登入
 
   port.onMessage.addListener(function (m) {
     if (run !== r || !m) return;

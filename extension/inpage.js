@@ -81,6 +81,22 @@ function pageAct(op, t, val, form) {
   return null;
 }
 
+/** 這一頁慢在哪裡。只回報秒數和主機名稱，不含路徑（路徑裡可能有不該顯示的東西） */
+function pageTime() {
+  if (window !== window.top) return null;
+  var n = performance.getEntriesByType('navigation')[0];
+  if (!n) return null;
+  var slow = performance.getEntriesByType('resource').filter(function (x) {
+    return x.initiatorType !== 'img' && x.initiatorType !== 'beacon';
+  }).sort(function (a, b) { return b.duration - a.duration; })[0];
+  var host = '';
+  try { host = slow ? new URL(slow.name).host : ''; } catch (e) { /* 不是網址 */ }
+  return {
+    wait: n.responseStart, load: Math.max(0, (n.domContentLoadedEventEnd || performance.now()) - n.responseStart),
+    host: host, ms: slow ? slow.duration : 0
+  };
+}
+
 /** 點選位置：滑鼠移到哪裡就框哪裡，點一下回報給助手視窗。按住 Shift 點＝照常操作網頁。 */
 function pagePick(token, kind) {
   if (window.__loginHelperStop) window.__loginHelperStop();
